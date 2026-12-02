@@ -15,8 +15,9 @@ import { Toolbox } from '@shopware-ag/dive/toolbox';
 
 const scene = new DIVEScene();
 const controller = new OrbitController(camera);
-controller.connect(new PointerInput(canvas));
-const toolbox = new Toolbox(scene, controller, canvas);
+const element = dive.mainView.element;
+controller.connect(new PointerInput(element));
+const toolbox = new Toolbox(scene, controller, element);
 
 toolbox.useTool('select');
 toolbox.setGizmoMode('translate');

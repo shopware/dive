@@ -1,209 +1,85 @@
-import { Matrix4, Vector4, Color, Material } from 'three/webgpu';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Euler, Matrix4, OrthographicCamera, Scene } from 'three/webgpu';
+import { COORDINATE_LAYER_MASK, type DIVE } from '@shopware-ag/dive';
 import { OrientationDisplay } from '../OrientationDisplay.ts';
-import {
-    type DIVECameraComponent,
-    DIVERenderer,
-    DIVEScene,
-    COORDINATE_LAYER_MASK,
-} from '@shopware-ag/dive';
 
 // jsdom has no 2D canvas context, so the axes labels cannot rasterize their text
 vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 
-const mockScene = {
-    add: vi.fn(),
-    remove: vi.fn(),
-    background: null,
-} as unknown as DIVEScene;
-
-/**
- * the axes follow the main camera's world matrix, which is where its orientation
- * lives now that the camera sits on a node
- */
-const mockCameraComponent = {
-    camera: { matrixWorld: new Matrix4() },
-} as unknown as DIVECameraComponent;
-
-const mockCanvas = document.createElement('canvas');
-Object.defineProperty(mockCanvas, 'clientHeight', {
-    value: 600,
-    configurable: true,
+/** as much of a view as the display reads */
+const makeView = (matrixWorld = new Matrix4()): any => ({
+    element: document.createElement('div'),
+    cameraComponent: { camera: { matrixWorld } },
+    dispose: vi.fn(),
 });
 
-const mockRenderer = {
-    render: vi.fn(),
-    canvas: mockCanvas,
-    webgpurenderer: {
-        initialized: true,
-        getViewport: vi.fn((viewport: Vector4) => viewport.set(0, 0, 800, 600)),
-        setViewport: vi.fn(),
-        render: vi.fn(),
-        autoClear: true,
-    },
-} as unknown as DIVERenderer;
-
 describe('OrientationDisplay', () => {
-    let orientationDisplay: OrientationDisplay;
+    let engine: any;
+    let mainView: any;
+    let display: OrientationDisplay;
+
+    /** what the display asked the engine to create its view with */
+    const settings = (): any => engine.createView.mock.calls[0][0];
 
     beforeEach(() => {
-        vi.clearAllMocks();
-        (mockRenderer.webgpurenderer as any).initialized = true;
-        (mockRenderer.webgpurenderer as any).domElement = mockCanvas;
-        mockRenderer.webgpurenderer.autoClear = true;
-        orientationDisplay = new OrientationDisplay(
-            mockRenderer,
-            mockScene,
-            mockCameraComponent,
+        mainView = makeView();
+        engine = {
+            renderer: { mainView },
+            clock: { addTicker: vi.fn(), removeTicker: vi.fn() },
+            createView: vi.fn(() => makeView()),
+        };
+        Object.defineProperty(engine, 'mainView', {
+            get: () => engine.renderer.mainView,
+        });
+
+        display = new OrientationDisplay(engine as DIVE);
+    });
+
+    it('draws a scene of its own through a camera that sees the axes only', () => {
+        const { camera, scene, transparent } = settings();
+
+        expect(scene).toBeInstanceOf(Scene);
+        expect(transparent).toBe(true);
+        expect(camera.camera).toBeInstanceOf(OrthographicCamera);
+        expect(camera.camera.layers.mask).toBe(COORDINATE_LAYER_MASK);
+        expect(scene.getObjectByName('OrientationDisplayAxes')).toBeDefined();
+        expect(() => camera.onResize(1, 1)).not.toThrow();
+    });
+
+    it('lies over the bottom left corner of the main view and lets the pointer through', () => {
+        const { element } = display.view;
+
+        expect(element.parentElement).toBe(mainView.element);
+        expect(element.style.position).toBe('absolute');
+        expect(element.style.left).toBe('0px');
+        expect(element.style.bottom).toBe('0px');
+        expect(element.style.width).toBe('150px');
+        expect(element.style.height).toBe('150px');
+        expect(element.style.pointerEvents).toBe('none');
+    });
+
+    it('turns the axes against the camera of the main view right before it is drawn', () => {
+        const rotation = new Euler(0.3, 0.5, 0);
+        mainView.cameraComponent.camera.matrixWorld.makeRotationFromEuler(
+            rotation,
         );
+        const helper = settings().scene.getObjectByName(
+            'OrientationDisplayAxes',
+        ).children[0];
+
+        settings().scene.onBeforeRender();
+
+        const expected = new Euler().setFromRotationMatrix(
+            new Matrix4().makeRotationFromEuler(rotation).invert(),
+        );
+        expect(helper.rotation.x).toBeCloseTo(expected.x);
+        expect(helper.rotation.y).toBeCloseTo(expected.y);
+        expect(helper.rotation.z).toBeCloseTo(expected.z);
     });
 
-    describe('constructor', () => {
-        it('should initialize with correct properties', () => {
-            expect(orientationDisplay).toBeInstanceOf(OrientationDisplay);
-            expect(orientationDisplay['_orthographicCamera'].layers.mask).toBe(
-                COORDINATE_LAYER_MASK,
-            );
-            expect(mockScene.add).toHaveBeenCalledWith(
-                orientationDisplay['_orthographicCamera'],
-            );
-            expect(mockScene.add).toHaveBeenCalledWith(
-                orientationDisplay['_axes'],
-            );
-        });
+    it('takes its view away on dispose', () => {
+        display.dispose();
 
-        it('should create axes instance', () => {
-            expect(orientationDisplay['_axes']).toBeDefined();
-        });
-    });
-
-    describe('dispose', () => {
-        it('should clean up resources', () => {
-            orientationDisplay.dispose();
-            expect(mockScene.remove).toHaveBeenCalledWith(
-                orientationDisplay['_axes'],
-            );
-            expect(mockScene.remove).toHaveBeenCalledWith(
-                orientationDisplay['_orthographicCamera'],
-            );
-        });
-
-        it('should not throw when called multiple times', () => {
-            expect(() => {
-                orientationDisplay.dispose();
-                orientationDisplay.dispose();
-            }).not.toThrow();
-        });
-    });
-
-    describe('tick', () => {
-        it('should not render when renderer is not initialized', () => {
-            (mockRenderer.webgpurenderer as any).initialized = false;
-
-            orientationDisplay.tick();
-
-            expect(mockRenderer.webgpurenderer.render).not.toHaveBeenCalled();
-        });
-
-        it('should render when renderer is initialized', () => {
-            const originalBackground = new Color(0x000000);
-            mockScene.background = originalBackground;
-
-            orientationDisplay.tick();
-
-            expect(
-                mockRenderer.webgpurenderer.getViewport,
-            ).toHaveBeenCalledWith(orientationDisplay['_restoreViewport']);
-            expect(
-                mockRenderer.webgpurenderer.setViewport,
-            ).toHaveBeenCalledWith(0, 450, 150, 150);
-            expect(mockRenderer.webgpurenderer.render).toHaveBeenCalledWith(
-                mockScene,
-                orientationDisplay['_orthographicCamera'],
-            );
-            expect(
-                mockRenderer.webgpurenderer.setViewport,
-            ).toHaveBeenCalledWith(orientationDisplay['_restoreViewport']);
-            expect(mockScene.background).toBe(originalBackground);
-        });
-
-        it('should handle viewport and rendering correctly', () => {
-            const originalBackground = new Color(0x000000);
-            mockScene.background = originalBackground;
-
-            orientationDisplay.tick();
-
-            expect(
-                mockRenderer.webgpurenderer.getViewport,
-            ).toHaveBeenCalledWith(orientationDisplay['_restoreViewport']);
-            expect(
-                mockRenderer.webgpurenderer.setViewport,
-            ).toHaveBeenCalledWith(0, 450, 150, 150);
-            expect(mockRenderer.webgpurenderer.render).toHaveBeenCalledWith(
-                mockScene,
-                orientationDisplay['_orthographicCamera'],
-            );
-            expect(
-                mockRenderer.webgpurenderer.setViewport,
-            ).toHaveBeenCalledWith(orientationDisplay['_restoreViewport']);
-            expect(mockScene.background).toBe(originalBackground);
-        });
-
-        it('should draw the axes without the background', () => {
-            mockScene.background = new Color(0x000000);
-            let drawnOver: unknown;
-            vi.mocked(
-                mockRenderer.webgpurenderer.render,
-            ).mockImplementationOnce(() => {
-                drawnOver = mockScene.background;
-            });
-
-            orientationDisplay.tick();
-
-            expect(drawnOver).toBeNull();
-        });
-
-        it('should handle null background', () => {
-            mockScene.background = null;
-
-            orientationDisplay.tick();
-
-            expect(mockScene.background).toBeNull();
-        });
-
-        it('should call setFromCameraMatrix on axes with camera matrix', () => {
-            const setFromCameraMatrixSpy = vi.spyOn(
-                orientationDisplay['_axes'],
-                'setFromCameraMatrix',
-            );
-
-            orientationDisplay.tick();
-
-            /**
-             * the world matrix: the camera's own local one is identity, because it
-             * sits at its node's transform
-             */
-            expect(setFromCameraMatrixSpy).toHaveBeenCalledWith(
-                mockCameraComponent.camera.matrixWorld,
-            );
-        });
-
-        it('should restore the previous autoClear property', () => {
-            mockRenderer.webgpurenderer.autoClear = false;
-
-            orientationDisplay.tick();
-
-            expect(mockRenderer.webgpurenderer.autoClear).toBe(false);
-        });
-
-        it('should fall back to the stored viewport height when canvas height is unavailable', () => {
-            (mockRenderer.webgpurenderer as any).domElement =
-                undefined as unknown as HTMLCanvasElement;
-
-            orientationDisplay.tick();
-
-            expect(
-                mockRenderer.webgpurenderer.setViewport,
-            ).toHaveBeenCalledWith(0, 450, 150, 150);
-        });
+        expect(display.view.dispose).toHaveBeenCalled();
     });
 });

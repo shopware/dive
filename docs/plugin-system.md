@@ -31,8 +31,8 @@ const dive = new DIVE();
 
 // The DIVE class itself uses plugins internally for its default setup
 const controller = new OrbitController(dive.mainView.cameraComponent);
-controller.connect(new PointerInput(dive.canvas));
-const orientation = new OrientationDisplay(dive.engine.renderer, dive.engine.scene, dive.engine.camera);
+controller.connect(new PointerInput(dive.mainView.element));
+const orientation = new OrientationDisplay(dive);
 ```
 
 As you can see, using a plugin is as simple as importing it and instantiating its classes.

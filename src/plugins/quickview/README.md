@@ -5,7 +5,7 @@ Quickly create a 3D scene with a 3D model and orbit controller with just one lin
 ## Features:
 - Easy to use, easy to maintain.
 - Asynchronously loads the model from provided uri automatically.
-- Creates an OrbitController driven by a PointerInput on the canvas to enable interaction.
+- Creates an OrbitController driven by a PointerInput on the main view's element to enable interaction.
 - Can hand the camera to the device's gyro via `useController('gyro')`.
 - Can put a baked contact shadow under the model via the `softShadow` setting.
 - Lights the model from an HDR image. Pass `imageBasedLight` and `background` as settings to have
@@ -21,11 +21,8 @@ Quickly create a 3D scene with a 3D model and orbit controller with just one lin
 ```ts
 import { QuickView } from '@shopware-ag/dive/quickview';
 
-const canvas = document.createElement('canvas');
-
 // quickView: { ...dive, orbitController, pointerInput, model, state }
 const quickView = await QuickView('my-model.glb', {
-    canvas,
     imageBasedLight: { image: 'path/to/image.hdr' },
     background: '#00ff00',
     softShadow: true,
@@ -34,6 +31,9 @@ const quickView = await QuickView('my-model.glb', {
 // later
 await quickView.scene.setImageBasedLight({ image: 'path/to/other.hdr' });
 await quickView.scene.setBackground({ image: 'path/to/other.hdr' });
+
+// place the view
+document.body.appendChild(quickView.mainView.element);
 
 quickView.orbitController.enablePan = false;
 ```

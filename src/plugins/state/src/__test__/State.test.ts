@@ -128,10 +128,7 @@ vi.mock('../../../../engine/Dive.ts', async () => {
     const mockDiveInstance = {
         uuid: 'mock-engine-uuid',
         mainView: {
-            renderer: {
-                uuid: 'mock-renderer-uuid',
-            },
-            canvas: { uuid: 'mock-canvas' },
+            element: { uuid: 'mock-element' },
         },
         scene: {
             uuid: 'mock-scene-uuid',
@@ -635,11 +632,7 @@ describe('modules/state/State', () => {
             // Verify that MediaCreator was instantiated
             const { MediaCreator } =
                 await import('@shopware-ag/dive/mediacreator');
-            expect(MediaCreator).toHaveBeenCalledWith(
-                mockDive.mainView.renderer,
-                mockDive.scene,
-                mockController,
-            );
+            expect(MediaCreator).toHaveBeenCalledWith(mockDive, mockController);
         });
 
         it('should lazy load ARSystem when getARSystem is called', async () => {
@@ -692,7 +685,7 @@ describe('modules/state/State', () => {
             expect(Toolbox).toHaveBeenCalledWith(
                 mockDive.scene,
                 mockController,
-                mockDive.mainView.canvas,
+                mockDive.mainView.element,
             );
         });
 
@@ -934,7 +927,7 @@ describe('modules/state/State', () => {
             state = new State(
                 {
                     scene: Object.assign(new Object3D(), { root }),
-                    mainView: { canvas: document.createElement('canvas') },
+                    mainView: { element: document.createElement('div') },
                 } as unknown as DIVE,
                 {
                     object: new Object3D(),

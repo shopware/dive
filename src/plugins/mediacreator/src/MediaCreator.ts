@@ -1,9 +1,9 @@
-import { RenderTarget, SRGBColorSpace } from 'three/webgpu';
 import {
-    DIVECameraComponent,
-    type DIVEScene,
-    type DIVERenderer,
-} from '@shopware-ag/dive';
+    RenderTarget,
+    SRGBColorSpace,
+    type WebGPURenderer,
+} from 'three/webgpu';
+import { type DIVE, DIVECameraComponent } from '@shopware-ag/dive';
 import { type OrbitController } from '@shopware-ag/dive/orbitcontroller';
 import {
     type MediaGenerationByPosition,
@@ -14,17 +14,11 @@ import {
  * @internal
  */
 export class MediaCreator {
-    private _renderer: DIVERenderer;
-    private _scene: DIVEScene;
+    private _engine: DIVE;
     private _controller: OrbitController;
 
-    constructor(
-        renderer: DIVERenderer,
-        scene: DIVEScene,
-        controller: OrbitController,
-    ) {
-        this._renderer = renderer;
-        this._scene = scene;
+    constructor(engine: DIVE, controller: OrbitController) {
+        this._engine = engine;
         this._controller = controller;
     }
 
@@ -35,8 +29,9 @@ export class MediaCreator {
         const { width, height } = resolution;
         const restorePosition = this._controller.object.owner.position.clone();
         const restoreTarget = this._controller.target.clone();
-        const restoreWidth = this._renderer.canvas.clientWidth || width;
-        const restoreHeight = this._renderer.canvas.clientHeight || height;
+        // read per call, the main view may have changed
+        const restoreWidth = this._engine.mainView.width || width;
+        const restoreHeight = this._engine.mainView.height || height;
 
         try {
             this._controller.object.onResize(width, height);
@@ -62,22 +57,22 @@ export class MediaCreator {
         canvasElement?: HTMLCanvasElement,
         resolution?: MediaGenerationResolution,
     ): Promise<HTMLCanvasElement> {
-        await this._renderer.initAsync();
+        await this._engine.renderer.initAsync();
 
-        const renderer = this._renderer.webgpurenderer;
+        const renderer = this._engine.renderer.webgpurenderer;
         const width = Math.max(
             1,
             resolution?.width ??
                 canvasElement?.width ??
                 canvasElement?.clientWidth ??
-                this._renderer.canvas.clientWidth,
+                this._engine.mainView.width,
         );
         const height = Math.max(
             1,
             resolution?.height ??
                 canvasElement?.height ??
                 canvasElement?.clientHeight ??
-                this._renderer.canvas.clientHeight,
+                this._engine.mainView.height,
         );
         const renderTarget = new RenderTarget(width, height, {
             colorSpace: SRGBColorSpace,
@@ -89,7 +84,7 @@ export class MediaCreator {
         try {
             renderer.setRenderTarget(renderTarget);
             camera.layers.mask = DIVECameraComponent.LIVE_VIEW_LAYER_MASK;
-            renderer.render(this._scene, camera);
+            renderer.render(this._engine.scene, camera);
 
             const pixels = await renderer.readRenderTargetPixelsAsync(
                 renderTarget,
@@ -122,7 +117,7 @@ export class MediaCreator {
     /**
      * WebGL's readPixels returns rows bottom-up, WebGPU top-down.
      */
-    private _readsBottomUp(renderer: DIVERenderer['webgpurenderer']): boolean {
+    private _readsBottomUp(renderer: WebGPURenderer): boolean {
         return (
             (renderer.backend as { isWebGLBackend?: boolean })
                 .isWebGLBackend === true

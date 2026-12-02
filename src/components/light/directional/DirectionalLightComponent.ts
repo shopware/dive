@@ -24,7 +24,7 @@ export class DirectionalLightComponent extends DIVELightComponent {
 
         const light = this._light as DirectionalLight;
 
-        light.castShadow = true;
+        this._castSharedShadow();
         light.shadow.mapSize.width = SHADOW_MAP_SIZE;
         light.shadow.mapSize.height = SHADOW_MAP_SIZE;
         light.shadow.camera.left = -SHADOW_FRUSTUM_EXTENT;

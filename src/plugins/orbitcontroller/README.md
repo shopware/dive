@@ -24,7 +24,7 @@ const controller = new OrbitController(cameraComponent, {
         primary: { action: 'pan', speed: 1 },
     },
 });
-controller.connect(new PointerInput(canvas));
+controller.connect(new PointerInput(dive.mainView.element));
 
 controller.zoomIn();
 controller.zoomOut(2);

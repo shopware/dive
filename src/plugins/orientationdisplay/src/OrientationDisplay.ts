@@ -1,93 +1,88 @@
-import { MathUtils, OrthographicCamera, Vector4 } from 'three/webgpu';
+import { MathUtils, OrthographicCamera, Scene } from 'three/webgpu';
 import {
-    type DIVECameraComponent,
-    type DIVERenderer,
-    DIVETicker,
-    DIVEScene,
     COORDINATE_LAYER_MASK,
+    type DIVE,
+    DIVECameraComponent,
+    DIVENode,
+    type DIVEView,
+    disposeComponents,
 } from '@shopware-ag/dive';
 import { OrientationDisplayAxes } from './axes/Axes.ts';
 
+/** Edge length of the display in CSS pixels. */
+const SIZE = 150;
+
+/** A fixed orthographic camera, the display does not depend on its size. */
+class OrientationCameraComponent extends DIVECameraComponent {
+    constructor() {
+        super(new OrthographicCamera(-1, 1, 1, -1, 0.1, 100));
+
+        this.name = 'OrientationDisplayCamera';
+        this._camera.layers.mask = COORDINATE_LAYER_MASK;
+    }
+
+    public onResize(): void {}
+}
+
 /**
- * Shows the scene axes in the bottom left corner of the screen.
+ * Shows the scene axes in the bottom left corner of the main view.
+ *
+ * A view of its own with its own scene, laid over the main view's element.
+ * Nothing of it is in the DIVE scene.
  *
  * @module
  */
-
-export class OrientationDisplay implements DIVETicker {
+export class OrientationDisplay {
     public uuid: string = MathUtils.generateUUID();
 
+    private _scene: Scene;
     private _axes: OrientationDisplayAxes;
-    private _orthographicCamera: OrthographicCamera;
-    private _restoreViewport: Vector4 = new Vector4();
+    private _view: DIVEView;
 
-    constructor(
-        private _renderer: DIVERenderer,
-        private _scene: DIVEScene,
-        private _cameraComponent: DIVECameraComponent,
-    ) {
-        this._orthographicCamera = new OrthographicCamera(
-            -1,
-            1,
-            1,
-            -1,
-            0.1,
-            100,
+    constructor(engine: DIVE) {
+        // the view it lies over and follows, for as long as it lives
+        const mainView = engine.mainView;
+
+        this._scene = new Scene();
+        this._scene.name = 'OrientationDisplayScene';
+
+        const cameraNode = new DIVENode();
+        const cameraComponent = cameraNode.addComponent(
+            new OrientationCameraComponent(),
         );
-        this._orthographicCamera.name = 'OrientationDisplayCamera';
-        this._orthographicCamera.layers.mask = COORDINATE_LAYER_MASK;
-        this._scene.add(this._orthographicCamera);
+        this._scene.add(cameraNode);
 
         this._axes = new OrientationDisplayAxes();
         this._axes.name = 'OrientationDisplayAxes';
         this._scene.add(this._axes);
-    }
-
-    public tick(): void {
-        if (!this._renderer.webgpurenderer.initialized) return;
-
-        const restoreAutoClear = this._renderer.webgpurenderer.autoClear;
-        const restoreBackground = this._scene.background;
-
-        // save current viewport and set it to desired size
-        this._renderer.webgpurenderer.getViewport(this._restoreViewport);
-        const canvasHeight =
-            this._renderer.webgpurenderer.domElement?.clientHeight ??
-            this._restoreViewport.w;
-
-        this._renderer.webgpurenderer.setViewport(
-            0,
-            Math.max(0, canvasHeight - 150),
-            150,
-            150,
-        );
-        this._renderer.webgpurenderer.autoClear = false;
-
-        // set axes rotation to camera rotation
 
         /**
-         * matrixWorld, not matrix: the camera sits at its node's transform, so its
-         * own local matrix is identity and carries no orientation at all
+         * turned right before it is drawn, so the axes never trail the camera
+         * by a frame
          */
-        this._axes.setFromCameraMatrix(
-            this._cameraComponent.camera.matrixWorld,
-        );
+        this._scene.onBeforeRender = () => {
+            this._axes.setFromCameraMatrix(
+                mainView.cameraComponent.camera.matrixWorld,
+            );
+        };
 
-        // the axes over the frame, without the background between
-        this._scene.background = null;
-        this._renderer.webgpurenderer.render(
-            this._scene,
-            this._orthographicCamera,
-        );
+        this._view = engine.createView({
+            camera: cameraComponent,
+            scene: this._scene,
+            transparent: true,
+        });
+        this._view.element.style.cssText = `position:absolute;left:0;bottom:0;width:${SIZE}px;height:${SIZE}px;overflow:hidden;pointer-events:none`;
 
-        // restore viewport and background
-        this._renderer.webgpurenderer.setViewport(this._restoreViewport);
-        this._renderer.webgpurenderer.autoClear = restoreAutoClear;
-        this._scene.background = restoreBackground;
+        mainView.element.append(this._view.element);
+    }
+
+    /** The view the axes are drawn in. */
+    public get view(): DIVEView {
+        return this._view;
     }
 
     public dispose(): void {
-        this._scene.remove(this._axes);
-        this._scene.remove(this._orthographicCamera);
+        this._view.dispose();
+        disposeComponents(this._scene);
     }
 }

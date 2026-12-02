@@ -10,7 +10,7 @@ Provides tools for creating media content (screenshots) from the 3D scene.
 ```ts
 import { MediaCreator } from '@shopware-ag/dive/mediacreator';
 
-const mediaCreator = new MediaCreator(renderer, scene, controller);
+const mediaCreator = new MediaCreator(dive, controller);
 
 // Generate a screenshot
 const screenshot = await mediaCreator.generateMedia({

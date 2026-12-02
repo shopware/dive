@@ -7,6 +7,7 @@ import { DIVEWebXRController } from './controller/WebXRController.ts';
 export class DIVEWebXR {
     // general members
     private static _renderer: DIVERenderer;
+    private static _engine: DIVE;
     private static _scene: DIVEScene;
     private static _controller: OrbitController;
 
@@ -48,7 +49,8 @@ export class DIVEWebXR {
         engine: DIVE,
         controller: OrbitController,
     ): Promise<void> {
-        this._renderer = engine.mainView.renderer;
+        this._renderer = engine.renderer;
+        this._engine = engine;
         this._scene = engine.scene;
         this._controller = controller;
 
@@ -58,6 +60,16 @@ export class DIVEWebXR {
 
         if (!navigator.xr) {
             return Promise.reject(new Error('WebXR is not supported'));
+        }
+
+        // three's XR manager only runs on the WebGL backend
+        await this._renderer.initAsync();
+        if (this._renderer.backend !== 'webgl') {
+            return Promise.reject(
+                new Error(
+                    "WebXR needs the WebGL backend. Create DIVE with backend: 'webgl'.",
+                ),
+            );
         }
 
         // setup current instance
@@ -151,14 +163,12 @@ export class DIVEWebXR {
         // disable XR on renderer to restore canvas rendering
         this._renderer.webgpurenderer.xr.enabled = false;
 
-        // resize renderer
-        const canvasWrapper =
-            this._renderer.webgpurenderer.domElement.parentElement;
-        if (canvasWrapper) {
-            const { clientWidth, clientHeight } = canvasWrapper;
-            this._renderer.onResize(clientWidth, clientHeight);
+        // the session resized the canvas, the next frame puts it back
+        this._renderer.invalidateSize();
 
-            this._controller.object.onResize(clientWidth, clientHeight);
+        const { width, height } = this._engine.mainView;
+        if (width > 0 && height > 0) {
+            this._controller.object.onResize(width, height);
         }
 
         // reset camera
