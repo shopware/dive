@@ -37,7 +37,7 @@ import { type QuickViewSettings } from '../types/index.ts';
 export type QuickView = DIVE & {
     orbitController: OrbitController;
 
-    /** Mouse and touch on the canvas, driving the {@link orbitController}. */
+    /** Mouse and touch on the main view, driving the {@link orbitController}. */
     pointerInput: PointerInput;
 
     /** Which controller moves the camera right now. */
@@ -131,18 +131,18 @@ export async function QuickView(
         /**
          * The aspect the camera is built with is a placeholder, and framing
          * reads it: a portrait viewport fits horizontally, so a frame against
-         * the placeholder puts the camera too close. A laid-out canvas answers
+         * the placeholder puts the camera too close. A laid-out element answers
          * it here already, long before the view runs and reports the same size.
-         * A canvas the consumer has yet to mount measures zero, which is no
+         * An element the consumer has yet to mount measures zero, which is no
          * answer at all -- better the placeholder than a NaN aspect.
          */
         const { clientWidth: width, clientHeight: height } =
-            dive.mainView.canvas;
+            dive.mainView.element;
         if (width > 0 && height > 0) {
             dive.mainView.cameraComponent.onResize(width, height);
         }
 
-        const pointerInput = new PointerInput(dive.mainView.canvas);
+        const pointerInput = new PointerInput(dive.mainView.element);
         const orbitController = new OrbitController(
             dive.mainView.cameraComponent,
         );

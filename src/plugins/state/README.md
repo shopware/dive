@@ -75,6 +75,7 @@ The following table lists all available actions in DIVE:
 |--------|-------------|
 | [AddObjectAction](src/actions/object/addobject.ts) | Adds an object to the scene. |
 | [ComputeEncompassingViewAction](src/actions/camera/computeencompassingview.ts) | Calculates the camera position and target to view the whole scene. (experimental). |
+| [CreateViewAction](src/actions/renderer/createview.ts) | Creates a further view of the scene that looks through a camera entity, as `dive.createView` does, and returns it. `camera` is the id of the camera entity; `layer` is `LIVE` (default, the scene as a customer sees it) or `EDITOR` (with icons, helpers and gizmos); `transparent` and `resolution` are passed on. Place the `element` of the view, which fills its parent, and call `dispose()` on the view to remove it. Deleting the camera disposes its views. |
 | [DeleteObjectAction](src/actions/object/deleteobject.ts) | Deletes an object from the scene. |
 | [DeselectObjectAction](src/actions/object/deselectobject.ts) | Deselects an existing object. |
 | [DropItAction](src/actions/object/dropit.ts) | Places an object on top of an underlying object or the floor. |

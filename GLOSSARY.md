@@ -18,6 +18,28 @@ _Avoid_: Environment, skybox, backdrop
 Geometry that carries an image and has a flat floor at its node's origin, so that a product can stand on the ground of the image.
 _Avoid_: Ground projection (as a setting), grounded skybox
 
+### Rendering
+
+**View**:
+One look into a scene: an element the caller places, and a camera. All views of a DIVE instance are drawn by one renderer.
+_Avoid_: Viewport, canvas, window
+
+**Main view**:
+The view a DIVE instance creates itself. Plugins put input and overlays such as the orientation display there. It cannot be chosen, and once it is disposed no other view inherits the role.
+_Avoid_: Primary canvas, default view
+
+**Host canvas**:
+Under WebGL, the one canvas that holds the context. It shows the main view directly; every other view is a copy of a tile of it.
+_Avoid_: Main canvas, shared canvas, offscreen canvas
+
+**Overhang**:
+The part of the host canvas beyond the main view, where tiles lie that do not fit into it. The view's element clips it away.
+_Avoid_: Overflow, padding
+
+**Resolution**:
+The number of pixels a view draws, scaled to its element. Without one a view draws as many pixels as its element has on the screen.
+_Avoid_: Pixel ratio, DPR, quality
+
 ### Resources
 
 **Resource prototype**:

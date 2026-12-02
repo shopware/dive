@@ -1,24 +1,23 @@
-/**
- * @jest-environment jsdom
- */
-
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BasicShadowMap,
+    Color,
     LinearToneMapping,
     PCFShadowMap,
     PCFSoftShadowMap,
     PMREMGenerator as PMREMGeneratorOriginal,
+    Scene,
     SRGBColorSpace,
     Texture,
     WebGPURenderer as WebGPURendererOriginal,
 } from 'three/webgpu';
 import { DIVEEnvironment } from '../../environment/Environment.ts';
 import { DIVEScene } from '../../scene/Scene.ts';
+import { type DIVEView } from '../../view/View.ts';
 import { DIVERenderer, DIVERendererDefaultSettings } from '../Renderer.ts';
 
-/** Records whether disposing killed the canvas context, as three's does. */
-const { loseContext } = vi.hoisted(() => ({ loseContext: vi.fn() }));
+/** what the browser offers, read by the renderer stand-in when it initializes */
+const browser = vi.hoisted(() => ({ webgpu: true }));
 
 const loaders = vi.hoisted(() => {
     /** a texture per load, named after its url */
@@ -51,55 +50,25 @@ vi.mock('three/webgpu', async (importOriginal) => {
     return {
         ...actual,
         WebGPURenderer: vi.fn(function (this: any, settings: any = {}) {
-            const domElement =
-                settings.canvas ??
-                ({
-                    clientWidth: 800,
-                    clientHeight: 600,
-                    style: { position: 'absolute' },
-                } as HTMLCanvasElement);
-
-            if (!settings.canvas) {
-                (domElement as any).parentElement = domElement;
-            }
-
-            this.domElement = domElement;
+            this.domElement = settings.canvas;
             this.settings = settings;
-            this.initialized = false;
-            this.setSize = vi.fn();
+            this.xr = { isPresenting: false };
+            this.backend = {};
+            this.getPixelRatio = vi.fn(() => 1);
             this.setPixelRatio = vi.fn();
+            this.setSize = vi.fn();
+            this.setViewport = vi.fn();
+            this.setScissor = vi.fn();
+            this.setScissorTest = vi.fn();
+            this.setCanvasTarget = vi.fn();
             this.render = vi.fn();
+            this.dispose = vi.fn();
 
-            /**
-             * enough of WebGLBackend for what matters, the extension cache and a
-             * dispose that ends the canvas's context through it
-             */
-            const cache: Record<string, unknown> = {};
-            this.backend = {
-                extensions: {
-                    extensions: cache,
-                    get: (name: string) => {
-                        if (cache[name] === undefined) {
-                            cache[name] =
-                                name === 'WEBGL_lose_context'
-                                    ? { loseContext }
-                                    : null;
-                        }
-                        return cache[name];
-                    },
-                },
-            };
-            this.dispose = vi.fn(() => {
-                /**
-                 * optional, so a test that stands in for "three moved its
-                 * internals" can remove them without this throwing instead
-                 */
-                const extension =
-                    this.backend?.extensions?.get('WEBGL_lose_context');
-                if (extension) extension.loseContext();
-            });
+            // falls back to WebGL where WebGPU is missing, as three does
             this.init = vi.fn(async () => {
-                this.initialized = true;
+                this.backend = {
+                    isWebGPUBackend: browser.webgpu && !settings.forceWebGL,
+                };
             });
             this.shadowMap = { enabled: false, type: 0 };
             this.outputColorSpace = actual.LinearSRGBColorSpace;
@@ -141,314 +110,466 @@ const bakes = (): number =>
         0,
     );
 
+/** the callbacks of every ResizeObserver made */
+const observers: (() => void)[] = [];
+
+/** puts the view's element in the document at a size, as a browser reports it */
+function layOut(view: DIVEView, width: number, height: number): void {
+    document.body.append(view.element);
+    Object.defineProperty(view.element, 'clientWidth', {
+        configurable: true,
+        value: width,
+    });
+    Object.defineProperty(view.element, 'clientHeight', {
+        configurable: true,
+        value: height,
+    });
+    observers.forEach((callback) => callback());
+}
+
+const makeCamera = (): any => ({
+    camera: { isCamera: true },
+    onResize: vi.fn(),
+});
+
 /** a scene and an initialized renderer drawing it */
 async function setUp(
     settings?: ConstructorParameters<typeof DIVEScene>[0],
 ): Promise<{ scene: DIVEScene; renderer: DIVERenderer }> {
     const scene = new DIVEScene(settings);
-    const renderer = new DIVERenderer(scene, { camera: {} } as never);
+    const renderer = new DIVERenderer(scene);
     await renderer.initAsync();
     return { scene, renderer };
 }
 
-describe('DIVERenderPipeline', () => {
+describe('DIVERenderer', () => {
     let renderer: DIVERenderer;
     let scene: any;
-    let camera: any;
-    let cameraComponent: any;
+
+    /** the three renderer in use right now */
+    const three = (): any => renderer.webgpurenderer;
 
     beforeEach(() => {
         vi.clearAllMocks();
-        scene = { isScene: true };
-        // the renderer is handed the component and pulls the camera out itself
-        camera = { isCamera: true };
-        cameraComponent = { camera };
-        renderer = new DIVERenderer(scene, cameraComponent);
-    });
-
-    it('should instantiate with default settings', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        expect(renderer).toBeDefined();
-        expect(WebGPURenderer).toHaveBeenCalledWith(
-            expect.objectContaining({
-                antialias: DIVERendererDefaultSettings.antialias,
-                alpha: DIVERendererDefaultSettings.alpha,
-                powerPreference: DIVERendererDefaultSettings.powerPreference,
-                precision: DIVERendererDefaultSettings.precision,
-                stencil: DIVERendererDefaultSettings.stencil,
-                depth: DIVERendererDefaultSettings.depth,
-                logarithmicDepthBuffer:
-                    DIVERendererDefaultSettings.logarithmicDepthBuffer,
-                reversedDepthBuffer:
-                    DIVERendererDefaultSettings.reversedDepthBuffer,
-                shadows: DIVERendererDefaultSettings.shadows,
-                shadowQuality: DIVERendererDefaultSettings.shadowQuality,
+        browser.webgpu = true;
+        observers.length = 0;
+        vi.stubGlobal(
+            'ResizeObserver',
+            vi.fn(function (this: any, callback: () => void) {
+                this.observe = vi.fn();
+                this.disconnect = vi.fn();
+                observers.push(callback);
             }),
         );
-        expect(instance.shadowMap.enabled).toBe(true);
-        expect(instance.shadowMap.type).toBe(PCFSoftShadowMap);
-        expect(instance.setPixelRatio).toHaveBeenCalledWith(
-            window.devicePixelRatio,
-        );
-        expect(instance.outputColorSpace).toBe(SRGBColorSpace);
-        expect(instance.toneMapping).toBe(LinearToneMapping);
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            drawImage: vi.fn(),
+        } as any);
+
+        scene = new Scene();
+        renderer = new DIVERenderer(scene);
     });
 
-    it('should instantiate with custom settings', () => {
-        const customSettings = {
-            antialias: false,
-            alpha: false,
-            powerPreference: 'low-power' as const,
-            precision: 'mediump' as const,
-            stencil: true,
-            depth: false,
-            logarithmicDepthBuffer: true,
-            reversedDepthBuffer: false,
-            shadows: false,
-            shadowQuality: 'low' as const,
-        };
-
-        renderer = new DIVERenderer(scene, cameraComponent, customSettings);
-        const instance = WebGPURenderer.mock.results.at(-1)?.value;
-
-        expect(WebGPURenderer).toHaveBeenLastCalledWith(
-            expect.objectContaining(customSettings),
-        );
-        expect(instance.shadowMap.enabled).toBe(false);
-        expect(instance.shadowMap.type).toBe(BasicShadowMap);
-    });
-
-    it('should create a renderer with a supplied canvas', () => {
-        const canvas = document.createElement('canvas');
-
-        renderer = new DIVERenderer(scene, cameraComponent, { canvas });
-
-        expect(WebGPURenderer).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canvas }),
-        );
-    });
-
-    it('should expose the current renderer and canvas', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        expect(renderer.webgpurenderer).toBe(instance);
-        expect(renderer.canvas).toBe(instance.domElement);
-    });
-
-    it('should expose the environment instance', () => {
-        expect(renderer.environment).toBeInstanceOf(DIVEEnvironment);
-    });
-
-    it('should initialize the renderer', async () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        await renderer.initAsync();
-
-        expect(instance.init).toHaveBeenCalled();
-        expect(renderer.initialized).toBe(true);
-    });
-
-    it('should not initialize a renderer that already is', async () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        instance.initialized = true;
-
-        await renderer.initAsync();
-
-        expect(instance.init).not.toHaveBeenCalled();
-    });
-
-    it('should reuse the pending init when init is called twice concurrently', async () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-        let resolveInit: (() => void) | undefined;
-
-        instance.init = vi.fn(
-            () =>
-                new Promise<void>((resolve) => {
-                    resolveInit = () => {
-                        instance.initialized = true;
-                        resolve();
-                    };
-                }),
-        );
-
-        const firstInit = renderer.initAsync();
-        const secondInit = renderer.initAsync();
-
-        await Promise.resolve();
-
-        expect(instance.init).toHaveBeenCalledTimes(1);
-
-        resolveInit?.();
-        await Promise.all([firstInit, secondInit]);
-
-        expect(instance.init).toHaveBeenCalledTimes(1);
-        expect(renderer.initialized).toBe(true);
-    });
-
-    it('should render only after initialization', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        renderer.tick();
-        expect(instance.render).not.toHaveBeenCalled();
-
-        instance.initialized = true;
-        renderer.tick();
-        expect(instance.render).toHaveBeenCalledWith(scene, camera);
-    });
-
-    it('should render through whichever component is active', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-        instance.initialized = true;
-        const other = { isCamera: true, other: true };
-
-        renderer.activeCamera = { camera: other } as never;
-        renderer.tick();
-
-        expect(instance.render).toHaveBeenCalledWith(scene, other);
-    });
-
-    it('should follow a component that swaps its camera', () => {
-        /**
-         * read per frame rather than unpacked once, so a component that replaces
-         * its camera is not left behind
-         */
-        const instance = WebGPURenderer.mock.results[0].value;
-        instance.initialized = true;
-        const replacement = { isCamera: true, replacement: true };
-
-        cameraComponent.camera = replacement;
-        renderer.tick();
-
-        expect(instance.render).toHaveBeenCalledWith(scene, replacement);
-    });
-
-    it('should handle resize', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
-        renderer.onResize(800, 600);
-
-        expect(instance.setSize).toHaveBeenCalledWith(800, 600);
-    });
-
-    it('should recreate the renderer when setting a canvas', () => {
-        const firstInstance = WebGPURenderer.mock.results[0].value;
-        const newCanvas = document.createElement('canvas');
-
-        renderer.setCanvas(newCanvas);
-
-        const secondInstance = WebGPURenderer.mock.results.at(-1)?.value;
-        expect(firstInstance.dispose).toHaveBeenCalled();
-        expect(WebGPURenderer).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canvas: newCanvas }),
-        );
-        expect(renderer.canvas).toBe(secondInstance.domElement);
-    });
-
-    it('should not auto reinitialize after a canvas swap', () => {
-        const firstInstance = WebGPURenderer.mock.results[0].value;
-        const newCanvas = document.createElement('canvas');
-
-        firstInstance.initialized = true;
-        renderer.setCanvas(newCanvas);
-
-        const secondInstance = WebGPURenderer.mock.results.at(-1)?.value;
-
-        expect(secondInstance.init).not.toHaveBeenCalled();
-    });
-
-    it('should ignore stale init completions after a canvas swap', async () => {
-        const firstInstance = WebGPURenderer.mock.results[0].value;
-        let resolveFirstInit: (() => void) | undefined;
-
-        firstInstance.init = vi.fn(
-            () =>
-                new Promise<void>((resolve) => {
-                    resolveFirstInit = () => {
-                        firstInstance.initialized = true;
-                        resolve();
-                    };
-                }),
-        );
-
-        const pendingInit = renderer.initAsync();
-        renderer.setCanvas(document.createElement('canvas'));
-
-        resolveFirstInit?.();
-        await pendingInit;
-
-        expect(renderer.initialized).toBe(false);
-    });
-
-    it('should dispose the renderer', () => {
-        const instance = WebGPURenderer.mock.results[0].value;
-
+    afterEach(() => {
         renderer.dispose();
-
-        expect(instance.dispose).toHaveBeenCalled();
+        document.body.replaceChildren();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
     });
 
-    it('should map medium shadow quality to PCFShadowMap', () => {
-        renderer = new DIVERenderer(scene, cameraComponent, {
-            shadowQuality: 'medium',
+    describe('construction', () => {
+        it('applies the default settings', () => {
+            const instance = three();
+
+            expect(WebGPURenderer).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    antialias: DIVERendererDefaultSettings.antialias,
+                    alpha: DIVERendererDefaultSettings.alpha,
+                    powerPreference:
+                        DIVERendererDefaultSettings.powerPreference,
+                    reversedDepthBuffer:
+                        DIVERendererDefaultSettings.reversedDepthBuffer,
+                    forceWebGL: false,
+                }),
+            );
+            expect(instance.shadowMap.enabled).toBe(true);
+            expect(instance.shadowMap.type).toBe(PCFSoftShadowMap);
+            expect(instance.outputColorSpace).toBe(SRGBColorSpace);
+            expect(instance.toneMapping).toBe(LinearToneMapping);
         });
 
-        const instance = WebGPURenderer.mock.results.at(-1)?.value;
+        it('applies custom settings', () => {
+            const low = new DIVERenderer(scene, {
+                antialias: false,
+                shadows: false,
+                shadowQuality: 'low',
+            });
+            const medium = new DIVERenderer(scene, { shadowQuality: 'medium' });
 
-        expect(instance.shadowMap.type).toBe(PCFShadowMap);
+            expect(WebGPURenderer).toHaveBeenCalledWith(
+                expect.objectContaining({ antialias: false }),
+            );
+            expect(low.webgpurenderer.shadowMap.enabled).toBe(false);
+            expect(low.webgpurenderer.shadowMap.type).toBe(BasicShadowMap);
+            expect(medium.webgpurenderer.shadowMap.type).toBe(PCFShadowMap);
+            low.dispose();
+            medium.dispose();
+        });
+
+        it('gives three a canvas of its own and keeps the backend choice to itself', () => {
+            const settings = three().settings;
+
+            expect(settings.canvas).toBeInstanceOf(HTMLCanvasElement);
+            expect(settings.canvas.isConnected).toBe(false);
+            expect(settings).not.toHaveProperty('backend');
+        });
+
+        it('forces WebGL only when asked to', () => {
+            const webgl = new DIVERenderer(scene, { backend: 'webgl' });
+
+            expect((webgl.webgpurenderer as any).settings.forceWebGL).toBe(
+                true,
+            );
+            webgl.dispose();
+        });
+
+        it('exposes the environment facade', () => {
+            expect(renderer.environment).toBeInstanceOf(DIVEEnvironment);
+        });
     });
 
-    describe('the canvas after a dispose', () => {
-        it('should leave a supplied canvas usable', () => {
-            /**
-             * three's dispose ends the canvas's context, not just the renderer's,
-             * so every later renderer on that canvas gets the lost one back
-             */
-            const canvas = document.createElement('canvas');
-            renderer = new DIVERenderer(scene, cameraComponent, { canvas });
+    describe('initialization', () => {
+        it('knows its backend only once it is initialized', async () => {
+            expect(renderer.initialized).toBe(false);
+            expect(renderer.backend).toBeNull();
 
-            renderer.dispose();
+            await renderer.initAsync();
 
-            expect(loseContext).not.toHaveBeenCalled();
+            expect(renderer.initialized).toBe(true);
+            expect(renderer.backend).toBe('webgpu');
         });
 
-        it('should keep a canvas it created itself usable too', () => {
-            /**
-             * no reason to treat it differently, DIVEScene.dispose releases the GPU
-             * resources and ending the context only makes the canvas unusable
-             */
-            renderer = new DIVERenderer(scene, cameraComponent);
+        it('initializes three once, however often it is asked', async () => {
+            await Promise.all([renderer.initAsync(), renderer.initAsync()]);
+            await renderer.initAsync();
 
-            renderer.dispose();
-
-            expect(loseContext).not.toHaveBeenCalled();
+            expect(three().init).toHaveBeenCalledTimes(1);
         });
 
-        it('should leave the previous canvas usable when swapping to another', () => {
-            const first = document.createElement('canvas');
-            renderer = new DIVERenderer(scene, cameraComponent, {
-                canvas: first,
+        it('falls back to WebGL where WebGPU is missing', async () => {
+            browser.webgpu = false;
+
+            await renderer.initAsync();
+
+            expect(renderer.backend).toBe('webgl');
+        });
+
+        it('uses WebGL when asked to, even where WebGPU is there', async () => {
+            const webgl = new DIVERenderer(scene, { backend: 'webgl' });
+
+            await webgl.initAsync();
+
+            expect(webgl.backend).toBe('webgl');
+            webgl.dispose();
+        });
+
+        it('fails to start when WebGPU is demanded and missing', async () => {
+            browser.webgpu = false;
+            const demanding = new DIVERenderer(scene, { backend: 'webgpu' });
+
+            await expect(demanding.initAsync()).rejects.toThrow(
+                'WebGPU is not available',
+            );
+            expect(demanding.initialized).toBe(false);
+            demanding.dispose();
+        });
+
+        it('stays without output when disposed while three initializes', async () => {
+            const init = renderer.initAsync();
+
+            renderer.dispose();
+            await init;
+
+            expect(renderer.initialized).toBe(false);
+        });
+
+        it('draws nothing before it is initialized', () => {
+            layOut(renderer.createView({ camera: makeCamera() }), 800, 600);
+
+            renderer.tick();
+
+            expect(three().render).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('views', () => {
+        it('makes the first view the main one', () => {
+            expect(renderer.mainView).toBeNull();
+
+            const first = renderer.createView({ camera: makeCamera() });
+            const second = renderer.createView({ camera: makeCamera() });
+
+            expect(renderer.views).toEqual([first, second]);
+            expect(renderer.mainView).toBe(first);
+        });
+
+        it('has no main view once that is disposed, and no view inherits the role', () => {
+            const first = renderer.createView({ camera: makeCamera() });
+            const second = renderer.createView({ camera: makeCamera() });
+
+            first.dispose();
+            expect(renderer.views).toEqual([second]);
+            expect(renderer.mainView).toBeNull();
+
+            renderer.createView({ camera: makeCamera() });
+            expect(renderer.mainView).toBeNull();
+
+            second.dispose();
+            renderer.removeView(second);
+            expect(renderer.views).toHaveLength(1);
+        });
+
+        it('gives a view its canvas at once when it is already initialized', async () => {
+            await renderer.initAsync();
+
+            const view = renderer.createView({ camera: makeCamera() });
+
+            expect(view.element.querySelector('canvas')).not.toBeNull();
+        });
+
+        it('gives views made before its start their canvas when it starts', async () => {
+            const view = renderer.createView({ camera: makeCamera() });
+            expect(view.element.querySelector('canvas')).toBeNull();
+
+            await renderer.initAsync();
+
+            expect(view.element.querySelector('canvas')).not.toBeNull();
+        });
+    });
+
+    describe('a frame', () => {
+        it('draws every view through its own camera', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            const preview = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            layOut(preview, 320, 180);
+            three().render.mockClear();
+
+            renderer.tick();
+
+            expect(three().render.mock.calls).toEqual([
+                [scene, main.cameraComponent.camera],
+                [scene, preview.cameraComponent.camera],
+            ]);
+        });
+
+        it('follows a view that is handed another camera', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            const other = makeCamera();
+            main.cameraComponent = other;
+            three().render.mockClear();
+
+            renderer.tick();
+
+            expect(three().render).toHaveBeenCalledWith(scene, other.camera);
+        });
+
+        it('leaves out a view that cannot be seen', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            const paused = renderer.createView({ camera: makeCamera() });
+            const unsized = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            layOut(paused, 320, 180);
+            paused.pause();
+            three().render.mockClear();
+
+            renderer.tick();
+
+            expect(three().render).toHaveBeenCalledTimes(1);
+            expect(unsized.isRenderable).toBe(false);
+        });
+
+        it('draws a view with a scene of its own from that scene', async () => {
+            const own = new Scene();
+            const view = renderer.createView({
+                camera: makeCamera(),
+                scene: own,
+            });
+            await renderer.initAsync();
+            layOut(view, 150, 150);
+            three().render.mockClear();
+
+            renderer.tick();
+
+            expect(three().render).toHaveBeenCalledWith(
+                own,
+                view.cameraComponent.camera,
+            );
+        });
+
+        it('hides the background from a transparent view only', async () => {
+            const background = new Color('red');
+            scene.background = background;
+            const main = renderer.createView({ camera: makeCamera() });
+            const overlay = renderer.createView({
+                camera: makeCamera(),
+                transparent: true,
+            });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            layOut(overlay, 150, 150);
+            const seen: unknown[] = [];
+            three().render.mockReset();
+            three().render.mockImplementation(() =>
+                seen.push(scene.background),
+            );
+
+            renderer.tick();
+
+            expect(seen).toEqual([background, null]);
+            expect(scene.background).toBe(background);
+        });
+
+        it('draws the frame at once when a view changes its size', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+
+            layOut(main, 800, 600);
+
+            expect(three().render).toHaveBeenCalledTimes(1);
+            expect(main.cameraComponent.onResize).toHaveBeenCalledWith(
+                800,
+                600,
+            );
+        });
+    });
+
+    describe('under WebGL', () => {
+        beforeEach(() => {
+            browser.webgpu = false;
+        });
+
+        it('shows the main view through the canvas with the context and copies the others', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            const preview = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            layOut(preview, 320, 180);
+
+            renderer.tick();
+
+            expect(main.element.firstElementChild).toBe(three().domElement);
+            expect(preview.element.firstElementChild).not.toBe(
+                three().domElement,
+            );
+            expect(three().setCanvasTarget).not.toHaveBeenCalled();
+        });
+
+        it('moves the canvas with the context when the main view goes', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            const preview = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            layOut(preview, 320, 180);
+
+            main.dispose();
+            renderer.tick();
+
+            expect(preview.element.firstElementChild).toBe(three().domElement);
+            expect(WebGPURenderer).toHaveBeenCalledTimes(1);
+        });
+
+        it('applies the canvas size again after it was changed behind its back', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
+            three().setSize.mockClear();
+
+            renderer.invalidateSize();
+            renderer.tick();
+
+            expect(three().setSize).toHaveBeenCalledWith(800, 600, false);
+        });
+
+        describe('after a lost context', () => {
+            it('builds three anew on a new canvas and keeps the views', async () => {
+                const main = renderer.createView({ camera: makeCamera() });
+                await renderer.initAsync();
+                layOut(main, 800, 600);
+                const lost = three();
+
+                lost.domElement.dispatchEvent(new Event('webglcontextlost'));
+                await renderer.initAsync();
+                renderer.tick();
+
+                expect(three()).not.toBe(lost);
+                expect(lost.dispose).toHaveBeenCalled();
+                expect(lost.domElement.isConnected).toBe(false);
+                expect(renderer.views).toEqual([main]);
+                expect(main.element.firstElementChild).toBe(three().domElement);
+                expect(three().render).toHaveBeenCalledWith(
+                    scene,
+                    main.cameraComponent.camera,
+                );
             });
 
-            renderer.setCanvas(document.createElement('canvas'));
+            it('reports a rebuild that fails', async () => {
+                const error = vi
+                    .spyOn(console, 'error')
+                    .mockImplementation(() => {});
+                await renderer.initAsync();
+                const lost = three();
+                WebGPURenderer.mockImplementationOnce(function (
+                    this: any,
+                    settings: any,
+                ) {
+                    this.domElement = settings.canvas;
+                    this.setPixelRatio = vi.fn();
+                    this.shadowMap = {};
+                    this.dispose = vi.fn();
+                    this.init = vi.fn(async () => {
+                        throw new Error('no context');
+                    });
+                });
 
-            expect(loseContext).not.toHaveBeenCalled();
+                lost.domElement.dispatchEvent(new Event('webglcontextlost'));
+                await renderer.initAsync().catch(() => {});
+
+                expect(error).toHaveBeenCalledWith(
+                    expect.stringContaining('rebuilding'),
+                    expect.any(Error),
+                );
+                expect(renderer.initialized).toBe(false);
+            });
+
+            it('ignores a context lost after its own dispose', async () => {
+                await renderer.initAsync();
+                const canvas = three().domElement;
+
+                renderer.dispose();
+                canvas.dispatchEvent(new Event('webglcontextlost'));
+
+                expect(WebGPURenderer).toHaveBeenCalledTimes(1);
+            });
         });
+    });
 
-        it('should say so when it cannot reach the internals it needs', () => {
-            const canvas = document.createElement('canvas');
-            renderer = new DIVERenderer(scene, cameraComponent, { canvas });
-            // as a three version that moved them would look
-            delete (renderer.webgpurenderer as unknown as { backend?: unknown })
-                .backend;
-            console.warn = vi.fn();
+    describe('dispose', () => {
+        it('disposes its views, its output and three, once', async () => {
+            const main = renderer.createView({ camera: makeCamera() });
+            await renderer.initAsync();
+            layOut(main, 800, 600);
 
             renderer.dispose();
+            renderer.dispose();
 
-            expect(console.warn).toHaveBeenCalledWith(
-                expect.stringContaining('end this canvas context'),
-            );
+            expect(renderer.views).toHaveLength(0);
+            expect(main.element.isConnected).toBe(false);
+            expect(renderer.initialized).toBe(false);
+            expect(three().dispose).toHaveBeenCalledTimes(1);
         });
     });
 
@@ -567,7 +688,7 @@ describe('DIVERenderPipeline', () => {
 
         it('bakes nothing before the renderer is initialized', async () => {
             const scene = new DIVEScene();
-            const renderer = new DIVERenderer(scene, { camera: {} } as never);
+            const renderer = new DIVERenderer(scene);
             await scene.setImageBasedLight({});
 
             renderer.tick();
@@ -576,14 +697,15 @@ describe('DIVERenderPipeline', () => {
             expect(scene.environment).toBeNull();
         });
 
-        it('rebakes on the new renderer after a canvas swap', async () => {
+        it('rebakes on the new renderer after a lost context', async () => {
+            browser.webgpu = false;
             const { scene, renderer } = await setUp();
             await scene.setImageBasedLight({});
             renderer.tick();
             const first = renderer.webgpurenderer;
             const before = scene.environment!;
 
-            renderer.setCanvas(document.createElement('canvas'));
+            first.domElement.dispatchEvent(new Event('webglcontextlost'));
             await renderer.initAsync();
             renderer.tick();
 

@@ -39,12 +39,7 @@ export class State {
         import('@shopware-ag/dive/mediacreator').MediaCreator
     > {
         this._mediaCreator ??= import('@shopware-ag/dive/mediacreator').then(
-            (module) =>
-                new module.MediaCreator(
-                    this.engine.mainView.renderer,
-                    this.engine.scene,
-                    this.controller,
-                ),
+            (module) => new module.MediaCreator(this.engine, this.controller),
         );
 
         return this._mediaCreator;
@@ -96,7 +91,7 @@ export class State {
                 new module.Toolbox(
                     this.engine.scene,
                     this.controller,
-                    this.engine.mainView.canvas,
+                    this.engine.mainView.element,
                 ),
         );
 

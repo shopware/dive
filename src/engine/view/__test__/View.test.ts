@@ -1,510 +1,247 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('three/webgpu', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('three')>();
-    return { ...actual };
-});
-
+import { Scene } from 'three/webgpu';
 import { DIVEView } from '../View.ts';
-import { DIVEScene } from '../../scene/Scene.ts';
-import { DIVENode } from '../../node/Node.ts';
-import { PerspectiveCameraComponent } from '../../../components/camera/perspective/PerspectiveCameraComponent.ts';
-import { DIVERenderer } from '../../renderer/Renderer.ts';
-import {
-    DIVECanvasLifecycleManager,
-    type DIVECanvasLayout,
-} from '../../canvas/CanvasLifecycleManager.ts';
 
-const mockRenderer = {
-    activeCamera: null as unknown,
-    initialized: false,
-    initAsync: vi.fn(async () => {
-        mockRenderer.initialized = true;
-    }),
-    tick: vi.fn(),
-    render: vi.fn(),
-    onResize: vi.fn(),
-    dispose: vi.fn(),
-    setCanvas: vi.fn(),
-    canvas: {
-        clientWidth: 800,
-        clientHeight: 600,
-        parentElement: document.createElement('div'),
-    },
-};
+/** the callbacks of every ResizeObserver made, newest last */
+const observers: {
+    callback: () => void;
+    disconnect: ReturnType<typeof vi.fn>;
+}[] = [];
 
-const mockCanvasLifecycleManager = {
-    dispose: vi.fn(),
-    setCanvas: vi.fn(),
-    tick: vi.fn(),
-    waitForHealthyCanvas: vi.fn<
-        (
-            canvas?: HTMLCanvasElement,
-            signal?: AbortSignal,
-        ) => Promise<DIVECanvasLayout | null>
-    >(async () => ({
-        width: 800,
-        height: 600,
-    })),
-};
-let lifecycleResizeHandler: ((width: number, height: number) => void) | null =
-    null;
-
-const mockCamera = {
-    onResize: vi.fn(),
-    layers: {
-        mask: 0,
-    },
-    position: { x: 0, y: 0, z: 0 },
-    quaternion: { x: 0, y: 0, z: 0, w: 1 },
-    up: { x: 0, y: 1, z: 0 },
-    zoom: 1,
-    aspect: 1,
-    fov: 70,
-    near: 0.1,
-    far: 1000,
-    updateProjectionMatrix: vi.fn(),
-};
-
-const mockScene = {
-    add: vi.fn(),
-    remove: vi.fn(),
-    children: [],
-    background: {},
-    root: {
-        floor: {
-            setVisibility: vi.fn(),
-        },
-    },
-    grid: {
-        setVisibility: vi.fn(),
-    },
-    setBackground: vi.fn(),
-};
-
-vi.mock('../../renderer/Renderer.ts');
-vi.mock('../../canvas/CanvasLifecycleManager.ts');
-vi.mock('../../scene/Scene.ts');
+/** lays the view's element out at a size and reports it, as a browser does */
+function layOut(view: DIVEView, width: number, height: number): void {
+    Object.defineProperty(view.element, 'clientWidth', {
+        configurable: true,
+        value: width,
+    });
+    Object.defineProperty(view.element, 'clientHeight', {
+        configurable: true,
+        value: height,
+    });
+    observers.forEach((observer) => observer.callback());
+}
 
 describe('DIVEView', () => {
-    let cameraComponent: PerspectiveCameraComponent;
-    let cameraResize: ReturnType<typeof vi.spyOn>;
+    let renderer: any;
+    let cameraComponent: any;
     let view: DIVEView;
 
     beforeEach(() => {
-        vi.clearAllMocks();
-        lifecycleResizeHandler = null;
-        mockRenderer.initialized = false;
-        mockRenderer.initAsync.mockImplementation(async () => {
-            mockRenderer.initialized = true;
-        });
-        mockCanvasLifecycleManager.waitForHealthyCanvas.mockResolvedValue({
-            width: 800,
-            height: 600,
-        });
-
-        /**
-         * stores what it is constructed with, as the real renderer does: the view
-         * reads the camera back off it rather than keeping its own copy
-         */
-        vi.mocked(DIVERenderer).mockImplementation(function (_scene, camera) {
-            mockRenderer.activeCamera = camera;
-            return mockRenderer as any;
-        });
-        vi.mocked(DIVECanvasLifecycleManager).mockImplementation(
-            function (_canvas, onResize) {
-                lifecycleResizeHandler = onResize;
-                return mockCanvasLifecycleManager as any;
-            },
+        observers.length = 0;
+        vi.stubGlobal(
+            'ResizeObserver',
+            vi.fn(function (this: any, callback: () => void) {
+                this.observe = vi.fn();
+                this.disconnect = vi.fn();
+                observers.push({ callback, disconnect: this.disconnect });
+            }),
         );
-        vi.mocked(DIVEScene).mockImplementation(function () {
-            return mockScene as any;
-        });
 
-        const scene = new DIVEScene();
-
-        /**
-         * a real node with a real component: the view asks it for the camera it
-         * hands to the renderer, and both work in jsdom
-         */
-        const cameraNode = new DIVENode();
-        cameraComponent = cameraNode.addComponent(
-            new PerspectiveCameraComponent(),
-        );
-        cameraResize = vi.spyOn(cameraComponent, 'onResize');
-        view = new DIVEView(scene, cameraComponent, {});
+        renderer = {
+            initAsync: vi.fn(async () => {}),
+            removeView: vi.fn(),
+            onViewResize: vi.fn(),
+        };
+        cameraComponent = { camera: {}, onResize: vi.fn() };
+        view = new DIVEView(renderer, { camera: cameraComponent });
     });
 
     afterEach(() => {
-        vi.restoreAllMocks();
+        view.dispose();
+        document.body.replaceChildren();
+        vi.unstubAllGlobals();
     });
 
-    describe('constructor', () => {
-        it('should instantiate with correct properties', () => {
-            expect(view).toBeDefined();
-            expect(view.isDIVEView).toBe(true);
-            expect(view.uuid).toBeDefined();
+    it('offers an empty element that fills its parent and clips', () => {
+        expect(view.element.tagName).toBe('DIV');
+        expect(view.element.children).toHaveLength(0);
+        expect(view.element.style.overflow).toBe('hidden');
+        expect(view.element.style.width).toBe('100%');
+        expect(view.element.style.height).toBe('100%');
+    });
+
+    it('draws the DIVE scene with its background unless told otherwise', () => {
+        const scene = new Scene();
+        const own = new DIVEView(renderer, {
+            camera: cameraComponent,
+            scene,
+            transparent: true,
         });
 
-        it('should create renderer with correct parameters', () => {
-            expect(DIVERenderer).toHaveBeenCalled();
+        expect(view.scene).toBeNull();
+        expect(view.transparent).toBe(false);
+        expect(own.scene).toBe(scene);
+        expect(own.transparent).toBe(true);
+        own.dispose();
+    });
+
+    describe('size', () => {
+        it('has none until its element is laid out', () => {
+            expect(view.width).toBe(0);
+            expect(view.height).toBe(0);
+            expect(cameraComponent.onResize).not.toHaveBeenCalled();
+            expect(renderer.onViewResize).not.toHaveBeenCalled();
         });
 
-        it('should create a canvas lifecycle manager with a resize callback', () => {
-            expect(DIVECanvasLifecycleManager).toHaveBeenCalledWith(
-                mockRenderer.canvas,
-                expect.any(Function),
-            );
+        it('follows its element, resizes the camera and has the frame drawn at once', () => {
+            layOut(view, 800, 600);
+
+            expect(view.width).toBe(800);
+            expect(view.height).toBe(600);
+            expect(cameraComponent.onResize).toHaveBeenCalledWith(800, 600);
+            expect(renderer.onViewResize).toHaveBeenCalledWith(view);
         });
 
-        it('should initialize with paused state as false', () => {
-            expect(view['_paused']).toBe(false);
+        it('reports a size only when it changed', () => {
+            layOut(view, 800, 600);
+            layOut(view, 800, 600);
+
+            expect(renderer.onViewResize).toHaveBeenCalledTimes(1);
         });
 
-        it('should route lifecycle resize events through onResize and render', () => {
-            lifecycleResizeHandler?.(640, 480);
+        it('keeps the camera as it is while the element is collapsed', () => {
+            layOut(view, 800, 600);
+            layOut(view, 0, 600);
 
-            expect(mockRenderer.onResize).toHaveBeenCalledWith(640, 480);
-            expect(cameraResize).toHaveBeenCalledWith(640, 480);
-            expect(mockRenderer.tick).toHaveBeenCalledTimes(1);
+            expect(view.width).toBe(0);
+            expect(cameraComponent.onResize).toHaveBeenCalledTimes(1);
+            expect(renderer.onViewResize).toHaveBeenCalledTimes(1);
         });
     });
 
-    describe('properties', () => {
-        it('should return renderer', () => {
-            expect(view.renderer).toBe(mockRenderer);
+    describe('resolution', () => {
+        it('draws as many pixels as its element has on the screen by default', () => {
+            vi.stubGlobal('devicePixelRatio', 2);
+            layOut(view, 800, 600);
+
+            expect(view.resolution).toBeNull();
+            expect(view.pixelWidth).toBe(1600);
+            expect(view.pixelHeight).toBe(1200);
         });
 
-        it('should return what it looks through', () => {
-            // one handle: the camera, the transform and onResize all hang off it
-            expect(view.cameraComponent).toBe(cameraComponent);
+        it('draws the resolution it is given, whatever the size of its element', () => {
+            const coarse = new DIVEView(renderer, {
+                camera: cameraComponent,
+                resolution: { width: 320, height: 180 },
+            });
+            layOut(coarse, 800, 600);
+
+            expect(coarse.pixelWidth).toBe(320);
+            expect(coarse.pixelHeight).toBe(180);
+            coarse.dispose();
         });
 
-        it('should follow the renderer when the active camera is swapped', () => {
-            /**
-             * `activeCamera` is settable, so a copy held here would report the
-             * camera the renderer has already stopped drawing through
-             */
-            const other = new DIVENode().addComponent(
-                new PerspectiveCameraComponent(),
-            );
-            mockRenderer.activeCamera = other;
+        it('has the frame drawn at once when it changes', () => {
+            layOut(view, 800, 600);
+            renderer.onViewResize.mockClear();
+
+            view.resolution = { width: 64, height: 64 };
+
+            expect(view.pixelWidth).toBe(64);
+            expect(renderer.onViewResize).toHaveBeenCalledWith(view);
+
+            view.resolution = null;
+            expect(view.pixelWidth).toBe(800 * window.devicePixelRatio);
+        });
+
+        it('waits for a size before anything is drawn', () => {
+            view.resolution = { width: 64, height: 64 };
+
+            expect(renderer.onViewResize).not.toHaveBeenCalled();
+            expect(view.pixelWidth).toBe(64);
+        });
+    });
+
+    describe('camera', () => {
+        it('resizes a camera it is handed later', () => {
+            const other: any = { camera: {}, onResize: vi.fn() };
+            layOut(view, 800, 600);
+
+            view.cameraComponent = other;
 
             expect(view.cameraComponent).toBe(other);
+            expect(other.onResize).toHaveBeenCalledWith(800, 600);
         });
 
-        it('should resize the camera the renderer draws through', () => {
-            const other = new DIVENode().addComponent(
-                new PerspectiveCameraComponent(),
-            );
-            const otherResize = vi.spyOn(other, 'onResize');
-            mockRenderer.activeCamera = other;
+        it('leaves a camera alone while it has no size to give it', () => {
+            const other: any = { camera: {}, onResize: vi.fn() };
 
-            view.onResize(320, 240);
+            view.cameraComponent = other;
 
-            expect(otherResize).toHaveBeenCalledWith(320, 240);
-            expect(cameraResize).not.toHaveBeenCalled();
-        });
-
-        it('should return canvas from renderer', () => {
-            expect(view.canvas).toBe(mockRenderer.canvas);
+            expect(other.onResize).not.toHaveBeenCalled();
         });
     });
 
-    describe('init', () => {
-        it('should wait for the canvas before initializing the renderer', async () => {
-            await view.initAsync();
+    describe('whether it can be drawn', () => {
+        it('needs a size and a place in the document', () => {
+            expect(view.isRenderable).toBe(false);
 
-            expect(
-                mockCanvasLifecycleManager.waitForHealthyCanvas,
-            ).toHaveBeenCalledWith();
-            expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
+            layOut(view, 800, 600);
+            expect(view.isRenderable).toBe(false);
+
+            document.body.append(view.element);
+            expect(view.isRenderable).toBe(true);
         });
 
-        it('should initialize the renderer after the canvas wait resolves null', async () => {
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockResolvedValue(
-                null,
-            );
+        it('is not drawn while paused', () => {
+            document.body.append(view.element);
+            layOut(view, 800, 600);
 
-            await view.initAsync();
-
-            expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
-        });
-
-        it('should reuse the pending init promise', async () => {
-            let resolveInit: (() => void) | undefined;
-
-            mockRenderer.initAsync.mockImplementation(
-                () =>
-                    new Promise<void>((resolve) => {
-                        resolveInit = () => {
-                            mockRenderer.initialized = true;
-                            resolve();
-                        };
-                    }),
-            );
-
-            const firstInit = view.initAsync();
-            const secondInit = view.initAsync();
-            await Promise.resolve();
-
-            expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
-
-            resolveInit?.();
-            await Promise.all([firstInit, secondInit]);
-
-            expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
-        });
-
-        it('should delegate to renderer.init when already initialized', async () => {
-            mockRenderer.initialized = true;
-
-            await view.initAsync();
-
-            expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
-        });
-
-        it('should reject when initialization starts with an already aborted signal', async () => {
-            const OriginalAbortController = globalThis.AbortController;
-            class AlreadyAbortedAbortController {
-                public signal = {
-                    aborted: true,
-                } as AbortSignal;
-
-                public abort(): void {}
-            }
-            vi.stubGlobal('AbortController', AlreadyAbortedAbortController);
-
-            try {
-                await expect(view.initAsync()).rejects.toThrow(
-                    'DIVEView initialization aborted',
-                );
-            } finally {
-                vi.stubGlobal('AbortController', OriginalAbortController);
-            }
-
-            expect(
-                mockCanvasLifecycleManager.waitForHealthyCanvas,
-            ).not.toHaveBeenCalled();
-            expect(mockRenderer.initAsync).not.toHaveBeenCalled();
-        });
-
-        it('should propagate canvas readiness failures', async () => {
-            const error = new Error('canvas failed');
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockRejectedValue(
-                error,
-            );
-
-            await expect(view.initAsync()).rejects.toBe(error);
-            expect(mockRenderer.initAsync).not.toHaveBeenCalled();
-        });
-
-        it('should reject when the view is disposed after canvas readiness resolves', async () => {
-            let resolveCanvas:
-                ((layout: DIVECanvasLayout | null) => void) | undefined;
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockImplementation(
-                async () =>
-                    await new Promise<DIVECanvasLayout | null>((resolve) => {
-                        resolveCanvas = resolve;
-                    }),
-            );
-
-            const initPromise = view.initAsync();
-            await vi.waitFor(() => {
-                expect(
-                    mockCanvasLifecycleManager.waitForHealthyCanvas,
-                ).toHaveBeenCalledTimes(1);
-            });
-
-            view.dispose();
-            resolveCanvas?.({
-                width: 800,
-                height: 600,
-            });
-
-            await expect(initPromise).rejects.toThrow(
-                'DIVEView initialization aborted',
-            );
-            expect(mockRenderer.initAsync).not.toHaveBeenCalled();
-        });
-
-        it('should abort completion when the view is disposed while renderer.init is pending', async () => {
-            let resolveInit: (() => void) | undefined;
-
-            mockRenderer.initAsync.mockImplementation(
-                () =>
-                    new Promise<void>((resolve) => {
-                        resolveInit = () => {
-                            mockRenderer.initialized = true;
-                            resolve();
-                        };
-                    }),
-            );
-
-            const initPromise = view.initAsync();
-            await vi.waitFor(() => {
-                expect(mockRenderer.initAsync).toHaveBeenCalledTimes(1);
-            });
-
-            view.dispose();
-
-            resolveInit?.();
-            await initPromise;
-
-            expect(view['_initPromise']).toBeNull();
-        });
-
-        it('should abort the pending init promise when the view is disposed', async () => {
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockImplementation(
-                async () => {
-                    return await new Promise<DIVECanvasLayout | null>(() => {});
-                },
-            );
-
-            void view.initAsync();
-            const initPromise = view['_initPromise'];
-            view.dispose();
-
-            expect(initPromise?.signal.aborted).toBe(true);
-        });
-
-        it('should abort completion when renderer.init invalidates the view before it resolves', async () => {
-            mockRenderer.initAsync.mockImplementation(async () => {
-                mockRenderer.initialized = true;
-                view.dispose();
-            });
-
-            await view.initAsync();
-
-            expect(view['_initPromise']).toBeNull();
-        });
-    });
-
-    describe('tick', () => {
-        it('should tick the canvas lifecycle manager and render when not paused', () => {
-            view.tick();
-            expect(mockCanvasLifecycleManager.tick).toHaveBeenCalledTimes(1);
-            expect(mockRenderer.tick).toHaveBeenCalledTimes(1);
-        });
-
-        it('should still tick the canvas lifecycle manager when paused', () => {
             view.pause();
-            view.tick();
-            expect(mockCanvasLifecycleManager.tick).toHaveBeenCalledTimes(1);
-            expect(mockRenderer.tick).not.toHaveBeenCalled();
-            expect(mockRenderer.render).not.toHaveBeenCalled();
-        });
-
-        it('should resume rendering after being paused', () => {
-            view.pause();
-            view.tick();
-            expect(mockRenderer.tick).not.toHaveBeenCalled();
+            expect(view.paused).toBe(true);
+            expect(view.isRenderable).toBe(false);
 
             view.resume();
-            view.tick();
-            expect(mockCanvasLifecycleManager.tick).toHaveBeenCalledTimes(2);
-            expect(mockRenderer.tick).toHaveBeenCalledTimes(1);
+            expect(view.isRenderable).toBe(true);
+        });
+    });
+
+    describe('initAsync', () => {
+        it('waits for a size, then for the renderer', async () => {
+            const ready = vi.fn();
+            const init = view.initAsync().then(ready);
+
+            await Promise.resolve();
+            expect(renderer.initAsync).not.toHaveBeenCalled();
+
+            layOut(view, 800, 600);
+            await init;
+
+            expect(renderer.initAsync).toHaveBeenCalledTimes(1);
+            expect(ready).toHaveBeenCalled();
+        });
+
+        it('passes a failing renderer on', async () => {
+            renderer.initAsync.mockRejectedValue(new Error('no device'));
+            layOut(view, 800, 600);
+
+            await expect(view.initAsync()).rejects.toThrow('no device');
+        });
+
+        it('rejects when the view is disposed before it had a size', async () => {
+            const init = view.initAsync();
+
+            view.dispose();
+
+            await expect(init).rejects.toThrow(
+                'DIVEView initialization aborted',
+            );
         });
     });
 
     describe('dispose', () => {
-        it('should dispose the canvas lifecycle manager and renderer', () => {
+        it('leaves the renderer and the document and stops observing', () => {
+            document.body.append(view.element);
+            layOut(view, 800, 600);
+
             view.dispose();
-            expect(mockCanvasLifecycleManager.dispose).toHaveBeenCalledTimes(1);
-            expect(mockRenderer.dispose).toHaveBeenCalledTimes(1);
-        });
-    });
+            view.dispose();
 
-    describe('onResize', () => {
-        it('should call renderer and camera onResize with correct dimensions', () => {
-            view.onResize(1024, 768);
-
-            expect(mockRenderer.onResize).toHaveBeenCalledWith(1024, 768);
-            expect(cameraResize).toHaveBeenCalledWith(1024, 768);
-        });
-
-        it('should handle zero dimensions', () => {
-            view.onResize(0, 0);
-
-            expect(mockRenderer.onResize).toHaveBeenCalledWith(0, 0);
-            expect(cameraResize).toHaveBeenCalledWith(0, 0);
-        });
-    });
-
-    describe('setCanvas', () => {
-        it('should set canvas on renderer and canvas lifecycle manager', () => {
-            const canvas = document.createElement('canvas');
-
-            view.setCanvas(canvas);
-
-            expect(mockRenderer.setCanvas).toHaveBeenCalledWith(canvas);
-            expect(mockCanvasLifecycleManager.setCanvas).toHaveBeenCalledWith(
-                canvas,
-            );
-        });
-
-        it('should not force an immediate onResize when swapping canvases', () => {
-            const canvas = document.createElement('canvas');
-            const onResizeSpy = vi.spyOn(view, 'onResize');
-
-            view.setCanvas(canvas);
-
-            expect(onResizeSpy).not.toHaveBeenCalled();
-        });
-
-        it('should reinitialize after a canvas swap when the renderer was already active', async () => {
-            const initSpy = vi.spyOn(view, 'initAsync').mockResolvedValue();
-            mockRenderer.initialized = true;
-
-            view.setCanvas(document.createElement('canvas'));
-
-            expect(initSpy).toHaveBeenCalledTimes(1);
-        });
-
-        it('should reinitialize after a canvas swap when an init is pending', async () => {
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockImplementation(
-                async () =>
-                    await new Promise<DIVECanvasLayout | null>(() => {}),
-            );
-            void view.initAsync();
-            const initSpy = vi.spyOn(view, 'initAsync').mockResolvedValue();
-
-            view.setCanvas(document.createElement('canvas'));
-
-            expect(initSpy).toHaveBeenCalledTimes(1);
-        });
-
-        it('should abort the pending init promise when swapping canvases', async () => {
-            mockCanvasLifecycleManager.waitForHealthyCanvas.mockImplementation(
-                async () => {
-                    return await new Promise<DIVECanvasLayout | null>(() => {});
-                },
-            );
-
-            void view.initAsync();
-            const initPromise = view['_initPromise'];
-            view.setCanvas(document.createElement('canvas'));
-
-            expect(initPromise?.signal.aborted).toBe(true);
-        });
-    });
-
-    describe('pause and resume', () => {
-        it('should pause the view', () => {
-            expect(view['_paused']).toBe(false);
-
-            view.pause();
-
-            expect(view['_paused']).toBe(true);
-        });
-
-        it('should resume the view', () => {
-            view.pause();
-            expect(view['_paused']).toBe(true);
-
-            view.resume();
-
-            expect(view['_paused']).toBe(false);
+            expect(renderer.removeView).toHaveBeenCalledTimes(1);
+            expect(renderer.removeView).toHaveBeenCalledWith(view);
+            expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+            expect(view.element.isConnected).toBe(false);
+            expect(view.isRenderable).toBe(false);
         });
     });
 });
