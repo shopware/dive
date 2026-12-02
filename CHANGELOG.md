@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.4.1](https://github.com/shopware/dive/compare/v4.4.0...v4.4.1) (2026-12-02)
+
+
+### 🐛 Bug Fixes
+
+* serve @types/three ([e4abd08](https://github.com/shopware/dive/commit/e4abd088e15d847dc2af3dcd56d92d3c6c0d99bd))
+
+
+### 🧹 Chores
+
+* **deps:** bump the all-npm group across 1 directory with 3 updates ([#298](https://github.com/shopware/dive/issues/298)) ([b7a335f](https://github.com/shopware/dive/commit/b7a335ff9d0a0f6e9c0a24a33e775b2e7c9dd506))
+* include chore in release-please. ([#302](https://github.com/shopware/dive/issues/302)) ([e2a457b](https://github.com/shopware/dive/commit/e2a457b25b121e72f9f4fe2a0c956f3379ce0ea4))
+
 ## [4.4.0](https://github.com/shopware/dive/compare/v4.3.0...v4.4.0) (2026-11-18)
 
 
