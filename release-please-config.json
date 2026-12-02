@@ -10,7 +10,7 @@
                 { "type": "fix", "section": "🐛 Bug Fixes" },
                 { "type": "perf", "section": "⚡ Performance" },
                 { "type": "docs", "section": "📚 Documentation" },
-                { "type": "chore", "hidden": true },
+                { "type": "chore", "section": "🧹 Chores" },
                 { "type": "style", "hidden": true },
                 { "type": "test", "hidden": true },
                 { "type": "ci", "hidden": true }
