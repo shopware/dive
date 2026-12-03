@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.4.2](https://github.com/shopware/dive/compare/v4.4.1...v4.4.2) (2026-12-03)
+
+
+### 🧹 Chores
+
+* **deps:** bump brace-expansion from 2.1.2 to 2.1.8 ([#304](https://github.com/shopware/dive/issues/304)) ([0f5e68b](https://github.com/shopware/dive/commit/0f5e68b59c3f172d580665e39b037f55acb1e523))
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([#303](https://github.com/shopware/dive/issues/303)) ([e4e9526](https://github.com/shopware/dive/commit/e4e9526ca00faa263927a6adda901f5fbf31808a))
+
 ## [4.4.1](https://github.com/shopware/dive/compare/v4.4.0...v4.4.1) (2026-12-02)
 
 
