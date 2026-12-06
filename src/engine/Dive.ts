@@ -1,6 +1,6 @@
 import { MathUtils } from 'three/webgpu';
 import { DIVEClock } from './clock/Clock.ts';
-import { DIVEView } from './view/View.ts';
+import { type DIVEView, type DIVEViewSettings } from './view/View.ts';
 import {
     DIVEScene,
     DIVESceneDefaultSettings,
@@ -13,6 +13,7 @@ import {
 } from '../components/camera/perspective/PerspectiveCameraComponent.ts';
 import { DIVENode } from './node/Node.ts';
 import {
+    DIVERenderer,
     DIVERendererDefaultSettings,
     DIVERendererSettings,
 } from './renderer/Renderer.ts';
@@ -84,7 +85,14 @@ export const DIVEDefaultSettings: Required<DIVESettings> = {
  *
  * const dive = new DIVE();
  *
- * myWrapper.appendChild(dive.canvas);
+ * myWrapper.appendChild(dive.mainView.element);
+ * ```
+ *
+ * One renderer draws every view of an instance, so further views of the same
+ * scene cost no second upload:
+ * ```ts
+ * const preview = dive.createView({ camera: cameraComponent });
+ * sidebar.appendChild(preview.element);
  * ```
  *
  * Driving a scene from data is the job of the state plugin, which wraps a
@@ -104,8 +112,7 @@ export class DIVE {
     private _settings: DIVESettings;
     private _disposed: boolean = false;
 
-    private _views: DIVEView[];
-    private _mainView: DIVEView;
+    private _renderer: DIVERenderer;
     private _scene: DIVEScene;
     private _clock: DIVEClock;
 
@@ -167,14 +174,10 @@ export class DIVE {
         cameraComponent.applySettings(this._settings);
         this._scene.add(cameraNode);
 
-        const mainView = new DIVEView(
-            this._scene,
-            cameraComponent,
-            this._settings,
-        );
-        this._clock.addTicker(mainView);
-        this._views = [mainView];
-        this._mainView = mainView;
+        // one renderer for every view, registered after the scene
+        this._renderer = new DIVERenderer(this._scene, this._settings);
+        this._renderer.createView({ camera: cameraComponent });
+        this._clock.addTicker(this._renderer);
 
         if (this._settings.displayAxes) {
             import('@shopware-ag/dive/orientationdisplay').then(
@@ -183,12 +186,7 @@ export class DIVE {
                         return;
                     }
 
-                    this._orientationDisplay = new OrientationDisplay(
-                        this.mainView.renderer,
-                        this.scene,
-                        this.mainView.cameraComponent,
-                    );
-                    this._clock.addTicker(this._orientationDisplay);
+                    this._orientationDisplay = new OrientationDisplay(this);
                 },
             );
         }
@@ -206,16 +204,36 @@ export class DIVE {
         }
     }
 
-    public get views(): DIVEView[] {
-        return this._views;
+    public get renderer(): DIVERenderer {
+        return this._renderer;
     }
 
+    public get views(): readonly DIVEView[] {
+        return this._renderer.views;
+    }
+
+    /**
+     * The view made in the constructor. Plugins put what belongs to a view
+     * there when they are told no other. Throws once it is disposed: no other
+     * view inherits the role.
+     */
     public get mainView(): DIVEView {
-        return this._mainView;
+        const mainView = this._renderer.mainView;
+        if (!mainView) {
+            throw new Error('DIVE: the main view is disposed.');
+        }
+
+        return mainView;
     }
 
-    public get canvas(): HTMLCanvasElement {
-        return this.mainView.canvas;
+    /**
+     * Creates a further view of the scene, drawn by the same renderer.
+     *
+     * @param settings - The camera, and optionally a scene of its own.
+     * @returns The view. Place its `element`, call `dispose()` to remove it.
+     */
+    public createView(settings: DIVEViewSettings): DIVEView {
+        return this._renderer.createView(settings);
     }
 
     public get scene(): DIVEScene {
@@ -276,10 +294,8 @@ export class DIVE {
 
             this.scene.dispose();
 
-            this._views.forEach((view) => {
-                view.dispose();
-            });
-            this._views = [];
+            // after the scene, so the renderer still hears what it frees
+            this._renderer.dispose();
 
             window.DIVE.instances = window.DIVE.instances.filter(
                 (instance) => instance._instanceId !== this._instanceId,

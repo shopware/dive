@@ -23,6 +23,7 @@ import {
     MultiLineComponent,
     MeshComponent,
     MeshColliderComponent,
+    PerspectiveCameraComponent,
     PointLightComponent,
     PrimitiveComponent,
     SphereColliderComponent,
@@ -2839,6 +2840,152 @@ describe('plugins/state/EngineGateway', () => {
             group.setVisibility(false);
 
             expect(pickAt(0, 0.5)).toEqual([]);
+        });
+    });
+
+    describe('views', () => {
+        /** a gateway whose engine hands out views, as DIVE does */
+        const makeViewGateway = (): {
+            gateway: EngineGateway;
+            createView: ReturnType<typeof vi.fn>;
+            disposals: ReturnType<typeof vi.fn>[];
+        } => {
+            const root = new DIVERoot();
+            roots.push(root);
+            const disposals: ReturnType<typeof vi.fn>[] = [];
+            const createView = vi.fn(() => {
+                const dispose = vi.fn();
+                disposals.push(dispose);
+                return { element: document.createElement('div'), dispose };
+            });
+            const gateway = new EngineGateway({
+                scene: { root },
+                createView,
+            } as unknown as DIVE);
+            return { gateway, createView, disposals };
+        };
+
+        it('creates a view that looks through the camera entity', async () => {
+            const { gateway, createView } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+
+            const view = gateway.createView({ camera: 'c' });
+
+            expect(view).toBe(createView.mock.results[0].value);
+            const { camera } = createView.mock.calls[0][0];
+            expect(camera.owner).toBe(findEntity(gateway, cameraSchema('c')));
+        });
+
+        it('passes on what the view takes besides the camera', async () => {
+            const { gateway, createView } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+
+            gateway.createView({
+                camera: 'c',
+                transparent: true,
+                resolution: { width: 320, height: 180 },
+            });
+
+            expect(createView.mock.calls[0][0]).toMatchObject({
+                transparent: true,
+                resolution: { width: 320, height: 180 },
+            });
+            expect(createView.mock.calls[0][0]).not.toHaveProperty('layer');
+        });
+
+        it('shows the editor layers when asked to', async () => {
+            const { gateway, createView } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+
+            gateway.createView({ camera: 'c', layer: 'EDITOR' });
+
+            expect(createView.mock.calls[0][0].camera.camera.layers.mask).toBe(
+                PerspectiveCameraComponent.EDITOR_VIEW_LAYER_MASK,
+            );
+        });
+
+        it('looks at the target of the camera, through the live layers unless told otherwise', async () => {
+            const { gateway, createView } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+
+            gateway.createView({ camera: 'c' });
+
+            const lens = createView.mock.calls[0][0].camera;
+            const node = findEntity(gateway, cameraSchema('c'))!;
+            node.updateWorldMatrix(true, true);
+            const direction = lens.camera.getWorldDirection(new Vector3());
+
+            // from 0/0/5 towards the origin
+            expect(direction.x).toBeCloseTo(0);
+            expect(direction.y).toBeCloseTo(0);
+            expect(direction.z).toBeCloseTo(-1);
+            expect(lens.camera.layers.mask).toBe(
+                PerspectiveCameraComponent.LIVE_VIEW_LAYER_MASK,
+            );
+        });
+
+        it('gives every view of one camera a lens of its own', async () => {
+            const { gateway, createView } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+
+            gateway.createView({ camera: 'c' });
+            gateway.createView({ camera: 'c' });
+
+            expect(createView.mock.calls[0][0].camera).not.toBe(
+                createView.mock.calls[1][0].camera,
+            );
+        });
+
+        it('refuses anything that is no camera', async () => {
+            const { gateway } = makeViewGateway();
+            await addEntity(gateway, groupSchema('g'));
+
+            expect(() => gateway.createView({ camera: 'g' })).toThrow(
+                'is no camera',
+            );
+            expect(() => gateway.createView({ camera: 'missing' })).toThrow(
+                'is no camera',
+            );
+        });
+
+        it('takes the lens away when the view is disposed', async () => {
+            const { gateway, disposals } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('c'));
+            const view = gateway.createView({ camera: 'c' });
+            const node = findEntity(gateway, cameraSchema('c')) as DIVENode;
+
+            view.dispose();
+            view.dispose();
+
+            expect(disposals[0]).toHaveBeenCalledTimes(2);
+            expect(
+                node.getComponent(PerspectiveCameraComponent),
+            ).toBeUndefined();
+        });
+
+        it('disposes the views of a camera that is deleted', async () => {
+            const { gateway, disposals } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('a'));
+            await addEntity(gateway, cameraSchema('b'));
+            gateway.createView({ camera: 'a' });
+            gateway.createView({ camera: 'b' });
+
+            gateway.removeEntity(cameraSchema('a'));
+
+            expect(disposals[0]).toHaveBeenCalled();
+            expect(disposals[1]).not.toHaveBeenCalled();
+        });
+
+        it('disposes every view on dispose', async () => {
+            const { gateway, disposals } = makeViewGateway();
+            await addEntity(gateway, cameraSchema('a'));
+            await addEntity(gateway, cameraSchema('b'));
+            gateway.createView({ camera: 'a' });
+            gateway.createView({ camera: 'b' });
+
+            gateway.dispose();
+
+            disposals.forEach((dispose) => expect(dispose).toHaveBeenCalled());
         });
     });
 });

@@ -66,9 +66,34 @@ import { DIVE } from '@shopware-ag/dive';
 
 // Create a DIVE instance
 const dive = new DIVE();
-const myCanvasWrapper = document.createElement('div');
-myCanvasWrapper.appendChild(dive.canvas);
+const myWrapper = document.createElement('div');
+myWrapper.appendChild(dive.mainView.element);
 ```
+
+A view is an element and a camera. DIVE owns the canvas inside the element, you only place the
+element; it fills its parent.
+
+### Views
+
+One renderer draws every view of a DIVE instance, so a further view of the same scene uploads
+nothing a second time:
+
+```ts
+const preview = dive.createView({
+    camera: cameraComponent,
+    resolution: { width: 320, height: 180 },
+});
+sidebar.appendChild(preview.element);
+
+// later
+preview.dispose();
+```
+
+A view draws as many pixels as its element has on the screen, unless it is given a `resolution`,
+which can be changed at any time and is scaled to the element. `dive.mainView` is the view DIVE creates itself. The `backend` setting
+picks the graphics API: `'auto'` (default) takes WebGPU where the browser has it and WebGL elsewhere,
+`'webgpu'` and `'webgl'` insist on one. See
+[ADR 0002](docs/adr/0002-one-renderer-many-views.md) for how the two differ.
 
 ### Nodes and Components
 
@@ -101,8 +126,8 @@ scene setup:
 import { QuickView } from '@shopware-ag/dive/quickview';
 
 const dive = await QuickView('your/asset/uri.glb');
-const myCanvasWrapper = document.createElement('div');
-myCanvasWrapper.appendChild(dive.canvas);
+const myWrapper = document.createElement('div');
+myWrapper.appendChild(dive.mainView.element);
 ```
 
 ## Plugins

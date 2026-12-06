@@ -1,4 +1,4 @@
-import { type Color, type Light } from 'three/webgpu';
+import { type Color, type Light, type LightShadow } from 'three/webgpu';
 import { PRODUCT_LAYER_MASK } from '../../constants/VisibilityLayerMask.ts';
 import { DIVEComponent } from '../../engine/component/Component.ts';
 
@@ -41,6 +41,9 @@ export abstract class DIVELightComponent extends DIVEComponent {
 
         this._light.layers.mask = PRODUCT_LAYER_MASK;
         this.contribute(this._light);
+
+        // only a light with a shadow has something to do per frame
+        this.setTickEnabled(false);
     }
 
     /**
@@ -95,6 +98,36 @@ export abstract class DIVELightComponent extends DIVEComponent {
         this._light.position.copy(source._light.position);
 
         return this;
+    }
+
+    /**
+     * Renders the light's shadow map once per frame for all views, see
+     * ADR 0002.
+     *
+     * Left to itself three renders it once per camera, and gives the shadow
+     * camera the layers of whichever camera renders first. The fixed mask
+     * makes every view show the shadows of all product objects.
+     */
+    public tick(): void {
+        const shadow = this._shadow;
+        if (shadow) shadow.needsUpdate = true;
+    }
+
+    /** Turns the shadow on, for the lights that cast one. */
+    protected _castSharedShadow(): void {
+        const shadow = this._shadow;
+        if (!shadow) return;
+
+        this._light.castShadow = true;
+        shadow.camera.layers.mask = PRODUCT_LAYER_MASK;
+        shadow.autoUpdate = false;
+        shadow.needsUpdate = true;
+        this.setTickEnabled(true);
+    }
+
+    /** only some kinds of light have one */
+    private get _shadow(): LightShadow | undefined {
+        return (this._light as Light & { shadow?: LightShadow }).shadow;
     }
 
     public dispose(): void {

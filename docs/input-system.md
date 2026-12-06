@@ -40,7 +40,7 @@ trails it by that much, which takes out the jitter of a hand without the jumps o
 ```ts
 import { GyroInput, PointerInput } from '@shopware-ag/dive';
 
-const pointer = new PointerInput(canvas);
+const pointer = new PointerInput(dive.mainView.element);
 pointer.addEventListener('move', ({ channel, delta }) => console.log(channel, delta));
 
 button.addEventListener('click', async () => {

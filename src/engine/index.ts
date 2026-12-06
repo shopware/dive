@@ -10,7 +10,6 @@ export * from './input/pointer/PointerInput.ts';
 export * from './input/gyro/GyroInput.ts';
 export * from './renderer/Renderer.ts';
 export * from './environment/Environment.ts';
-export * from './canvas/CanvasLifecycleManager.ts';
 export * from './promise/deferred/DeferredPromise.ts';
 export * from './promise/abortable/AbortablePromise.ts';
 export * from './scene/Scene.ts';

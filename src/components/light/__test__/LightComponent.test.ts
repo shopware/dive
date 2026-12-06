@@ -13,22 +13,34 @@ import { PRODUCT_LAYER_MASK } from '../../../constants/VisibilityLayerMask.ts';
  * component passes up, which is what keeps a multi-light node in balance.
  */
 const lights = [
-    { name: 'ambient', make: () => new AmbientLightComponent(), factor: 1 },
-    { name: 'point', make: () => new PointLightComponent(), factor: 1 },
+    {
+        name: 'ambient',
+        make: () => new AmbientLightComponent(),
+        factor: 1,
+        shadow: false,
+    },
+    {
+        name: 'point',
+        make: () => new PointLightComponent(),
+        factor: 1,
+        shadow: true,
+    },
     {
         name: 'hemisphere',
         make: () => new HemisphereLightComponent(),
         factor: 2,
+        shadow: false,
     },
     {
         name: 'directional',
         make: () => new DirectionalLightComponent(),
         factor: 3,
+        shadow: true,
     },
 ];
 
 describe('dive/light/DIVELightComponent', () => {
-    lights.forEach(({ name, make, factor }) => {
+    lights.forEach(({ name, make, factor, shadow }) => {
         describe(name, () => {
             it('should be a light component', () => {
                 const component = make();
@@ -165,6 +177,33 @@ describe('dive/light/DIVELightComponent', () => {
                 // Object3D.clone() calls new this.constructor()
                 expect(() => make().clone()).not.toThrow();
             });
+
+            if (shadow) {
+                it('should render one shadow map per frame for every view', () => {
+                    const component = make();
+                    const lightShadow = (component.light as any).shadow;
+
+                    // fixed, or three hands it the layers of the first camera
+                    expect(lightShadow.camera.layers.mask).toBe(
+                        PRODUCT_LAYER_MASK,
+                    );
+                    expect(lightShadow.autoUpdate).toBe(false);
+                    expect(lightShadow.needsUpdate).toBe(true);
+                    expect(component.tickEnabled).toBe(true);
+
+                    lightShadow.needsUpdate = false;
+                    component.tick();
+
+                    expect(lightShadow.needsUpdate).toBe(true);
+                });
+            } else {
+                it('should have nothing to do per frame', () => {
+                    const component = make();
+
+                    expect(component.tickEnabled).toBe(false);
+                    expect(() => component.tick()).not.toThrow();
+                });
+            }
         });
     });
 });

@@ -11,6 +11,7 @@ import {
     HemisphereLightComponent,
     MultiLineComponent,
     MeshComponent,
+    PerspectiveCameraComponent,
     ModelComponent,
     PrimitiveComponent,
     PointLightComponent,
@@ -22,6 +23,8 @@ import {
     type DIVEImageBasedLightSettings,
     type DIVERoot,
     type DIVESceneObject,
+    type DIVEView,
+    type DIVEViewSettings,
 } from '@shopware-ag/dive';
 import {
     isCameraSchema,
@@ -154,6 +157,19 @@ export type SceneSettingsPatch = Partial<
     }
 >;
 
+/** What `dive.createView` takes, with a camera entity for the camera. */
+export type CreateViewSettings = Omit<DIVEViewSettings, 'camera' | 'scene'> & {
+    /** The id of the camera entity to look through. */
+    camera: string;
+    /**
+     * What the view shows: `'LIVE'` is the scene as a customer sees it,
+     * `'EDITOR'` adds icons, helpers and gizmos.
+     *
+     * @default 'LIVE'
+     */
+    layer?: 'LIVE' | 'EDITOR';
+};
+
 /**
  * #### EngineGateway
  * is the single seam between the state plugin and the engine.
@@ -176,6 +192,12 @@ export class EngineGateway {
 
     /** id -> scene object, so lookups do not walk the tree. */
     private readonly _entities: Map<string, DIVESceneObject> = new Map();
+
+    /** the views made here, with the id of the camera entity each looks through */
+    private _views: Map<DIVEView, string> = new Map();
+
+    /** the nodes of camera entities, a node's name is the entity's to change */
+    private _cameras: WeakSet<DIVENode> = new WeakSet();
 
     constructor(engine: DIVE) {
         this._engine = engine;
@@ -264,6 +286,9 @@ export class EngineGateway {
 
         this._entities.delete(entity.id);
 
+        // before the teardown, which would dispose the lens under the view
+        this._disposeViews(entity.id);
+
         detachTransformControls(sceneObject);
 
         /**
@@ -292,7 +317,63 @@ export class EngineGateway {
 
     /** Forgets every scene object. Listener teardown belongs to the registry. */
     public dispose(): void {
+        this._disposeViews();
         this._entities.clear();
+    }
+
+    // ------------------------------------------------------------------ views
+
+    /**
+     * Creates a view that looks through a camera entity, as `dive.createView`
+     * does for a camera component.
+     *
+     * The camera entity gets a lens for as long as the view lives, so it
+     * renders and exports nothing otherwise.
+     *
+     * @param settings - The id of the camera entity, and what
+     * `dive.createView` takes besides the camera.
+     * @returns The view. Place its `element`, call `dispose()` to remove it.
+     */
+    public createView(settings: CreateViewSettings): DIVEView {
+        const { camera: id, layer = 'LIVE', ...viewSettings } = settings;
+
+        const node = this._entities.get(id) as DIVENode | undefined;
+        if (!node || !this._cameras.has(node)) {
+            throw new Error(
+                `EngineGateway.createView: entity ${id} is no camera`,
+            );
+        }
+
+        const lens = node.addComponent(new PerspectiveCameraComponent());
+        lens.setCameraLayer(layer);
+
+        // a camera looks down its -Z, the node aims its +Z at the target
+        lens.camera.rotation.y = Math.PI;
+
+        const view = this._engine.createView({
+            ...viewSettings,
+            camera: lens,
+        });
+        this._views.set(view, id);
+
+        // the lens goes with the view, whoever disposes it
+        const dispose = view.dispose.bind(view);
+        view.dispose = (): void => {
+            dispose();
+            if (!this._views.delete(view)) return;
+
+            lens.owner.removeComponent(lens);
+            lens.dispose();
+        };
+
+        return view;
+    }
+
+    /** disposes the views of one camera entity, or all of them */
+    private _disposeViews(id?: string): void {
+        for (const [view, camera] of [...this._views]) {
+            if (id === undefined || camera === id) view.dispose();
+        }
     }
 
     // ----------------------------------------------------------------- scene
@@ -424,6 +505,7 @@ export class EngineGateway {
             const collider = camera.addComponent(new BoxColliderComponent());
             collider.layers.mask = PROXY_LAYER_MASK;
             collider.set(icon.boundingBox!.min, icon.boundingBox!.max);
+            this._cameras.add(camera);
             return camera;
         }
 

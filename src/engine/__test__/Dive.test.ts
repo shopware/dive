@@ -21,47 +21,6 @@ vi.mock('../../components/boundingbox/BoundingBox.ts', () => ({
     BoundingBox: vi.fn(),
 }));
 
-vi.mock('../view/View.ts', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('../view/View.ts')>();
-    return {
-        ...actual,
-        DIVEView: vi.fn(function (this: any, _scene, _camera, _settings) {
-            const renderer = {
-                initialized: false,
-                canvas: {
-                    parentElement: document.createElement('div'),
-                    getBoundingClientRect: vi.fn().mockReturnValue({
-                        width: 100,
-                        height: 100,
-                    }),
-                },
-                dispose: vi.fn(),
-                onResize: vi.fn(),
-                render: vi.fn(),
-                tick: vi.fn(),
-                setCanvas: vi.fn(),
-            };
-            this.initAsync = vi.fn(() => {
-                renderer.initialized = true;
-                return Promise.resolve();
-            });
-            this.dispose = vi.fn();
-            this.onResize = vi.fn();
-            this.tick = vi.fn();
-            this.setCanvas = vi.fn();
-            this.renderer = renderer;
-            this.camera = {
-                position: {
-                    set: vi.fn(),
-                },
-            };
-            this.canvas = renderer.canvas;
-            this.dispose = vi.fn();
-            return this;
-        }),
-    };
-});
-
 vi.mock('../scene/Scene.ts', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../scene/Scene.ts')>();
     return {
@@ -116,20 +75,21 @@ vi.mock('../renderer/Renderer.ts', async (importOriginal) => {
     return {
         ...actual,
         DIVERenderer: vi.fn(function (this: any) {
-            this.canvas = {
-                parentElement: document.createElement('div'),
-                getBoundingClientRect: vi.fn().mockReturnValue({
-                    width: 100,
-                    height: 100,
-                }),
-            };
+            this.views = [];
+            this.mainView = null;
+            this.createView = vi.fn((settings: any) => {
+                const view = {
+                    element: document.createElement('div'),
+                    cameraComponent: settings.camera,
+                    initAsync: vi.fn(async () => {}),
+                    dispose: vi.fn(),
+                };
+                this.views.push(view);
+                this.mainView ??= view;
+                return view;
+            });
+            this.tick = vi.fn();
             this.dispose = vi.fn();
-            this.onResize = vi.fn();
-            this.render = vi.fn();
-            this.setSize = vi.fn();
-            this.setPixelRatio = vi.fn();
-            this.setViewport = vi.fn();
-            this.getViewport = vi.fn();
             return this;
         }),
     };
@@ -231,22 +191,22 @@ describe('DIVE', () => {
         );
     });
 
-    it('should register the main view with the clock', () => {
+    it('should register the renderer with the clock', () => {
         const dive = new DIVE();
 
         // the scene is a ticker too: it drives every attached component
         expect(dive.clock.addTicker).toHaveBeenCalledTimes(2);
-        expect(dive.clock.addTicker).toHaveBeenCalledWith(dive.mainView);
+        expect(dive.clock.addTicker).toHaveBeenCalledWith(dive.renderer);
     });
 
-    it('should register the scene with the clock before the view', () => {
+    it('should register the scene with the clock before the renderer', () => {
         const dive = new DIVE();
 
         const calls = (
             dive.clock.addTicker as unknown as { mock: { calls: unknown[][] } }
         ).mock.calls;
         expect(calls[0][0]).toBe(dive.scene);
-        expect(calls[1][0]).toBe(dive.mainView);
+        expect(calls[1][0]).toBe(dive.renderer);
     });
 
     it('should instantiate in development DIVE_NODE_ENV', () => {
@@ -335,9 +295,33 @@ describe('DIVE', () => {
         );
     });
 
-    it('should have Canvas', () => {
+    it('should offer the element of its main view', () => {
         const dive = new DIVE();
-        expect(dive.mainView.canvas).toBeDefined();
+        expect(dive.mainView.element).toBeInstanceOf(HTMLDivElement);
+    });
+
+    it('should look through its own camera in the main view', () => {
+        const dive = new DIVE({ autoStart: false });
+
+        expect(dive.renderer.createView).toHaveBeenCalledTimes(1);
+        expect(dive.mainView.cameraComponent.owner.name).toBe('DIVECamera');
+    });
+
+    it('should create further views through its renderer', () => {
+        const dive = new DIVE({ autoStart: false });
+        const camera = {} as any;
+
+        const view = dive.createView({ camera });
+
+        expect(dive.renderer.createView).toHaveBeenLastCalledWith({ camera });
+        expect(dive.views).toEqual([dive.mainView, view]);
+    });
+
+    it('should say so when asked for the main view after it was disposed', () => {
+        const dive = new DIVE({ autoStart: false });
+        (dive.renderer as any).mainView = null;
+
+        expect(() => dive.mainView).toThrow('the main view is disposed');
     });
 
     it('should expose the registered views', () => {
@@ -348,11 +332,6 @@ describe('DIVE', () => {
         expect(dive.views).toEqual([dive.mainView]);
     });
 
-    it('should resize', () => {
-        const dive = new DIVE();
-        expect(() => dive.mainView.onResize(800, 600)).not.toThrow();
-    });
-
     it('should initialize with axis camera when displayAxes is true', async () => {
         const settings = {
             displayAxes: true,
@@ -360,12 +339,10 @@ describe('DIVE', () => {
 
         const dive = new DIVE(settings);
         await waitForAsync();
-        expect(dive['_orientationDisplay']).toBeDefined();
-        // scene, main view, orientation display
-        expect(dive.clock.addTicker).toHaveBeenCalledTimes(3);
-        expect(dive.clock.addTicker).toHaveBeenCalledWith(
-            dive['_orientationDisplay'],
-        );
+        const { OrientationDisplay } =
+            await import('@shopware-ag/dive/orientationdisplay');
+        expect(dive['_orientationDisplay']).not.toBeNull();
+        expect(OrientationDisplay).toHaveBeenCalledWith(dive);
     });
 
     it('should not initialize axis camera when displayAxes is false', () => {
@@ -490,18 +467,12 @@ describe('DIVE', () => {
         expect(dive.clock.startAsync).toHaveBeenCalledTimes(1);
     });
 
-    it('should get the canvas', () => {
-        const dive = new DIVE();
-        const canvas = dive.canvas;
-        expect(canvas).toBeDefined();
-    });
-
     it('should get the first instance', () => {
         const dive = new DIVE();
         expect(window.DIVE.instance).toBe(dive);
     });
 
-    it('should release the scene before the views', async () => {
+    it('should release the scene before the renderer', async () => {
         /**
          * the order carries the whole GPU cleanup, disposing the scene frees the
          * geometries and needs the renderer to still be there to hear it
@@ -512,9 +483,9 @@ describe('DIVE', () => {
 
         const sceneDisposedAt = vi.mocked(dive.scene.dispose).mock
             .invocationCallOrder[0];
-        const viewDisposedAt = vi.mocked(dive.mainView.dispose).mock
+        const rendererDisposedAt = vi.mocked(dive.renderer.dispose).mock
             .invocationCallOrder[0];
-        expect(sceneDisposedAt).toBeLessThan(viewDisposedAt);
+        expect(sceneDisposedAt).toBeLessThan(rendererDisposedAt);
     });
 
     it('is loaded once the scene has loaded what the constructor requested', async () => {

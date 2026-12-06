@@ -1,25 +1,33 @@
 import {
     BasicShadowMap,
     LinearToneMapping,
+    MathUtils,
     PCFShadowMap,
     PCFSoftShadowMap,
     SRGBColorSpace,
     type Texture,
     WebGPURenderer,
 } from 'three/webgpu';
+import { type DIVETicker } from '../clock/Clock.ts';
 import { DIVEScene } from '../scene/Scene.ts';
 import { ImageBasedLightBaker } from './ImageBasedLightBaker.ts';
-import { type DIVECameraComponent } from '../../components/camera/CameraComponent.ts';
 import { DIVEEnvironment } from '../environment/Environment.ts';
-import { DIVEAbortablePromise } from '../promise/abortable/AbortablePromise.ts';
+import { DIVEView, type DIVEViewSettings } from '../view/View.ts';
+import { type DIVEOutput } from './output/Output.ts';
+import { CanvasTargetOutput } from './output/CanvasTargetOutput.ts';
+import { HostCanvasOutput } from './output/HostCanvasOutput.ts';
+
+/** `'auto'` takes WebGPU where the browser has it and WebGL elsewhere. */
+export type DIVERendererBackend = 'auto' | 'webgpu' | 'webgl';
 
 export type DIVERendererSettings = {
     /**
-     * The canvas to render to. When undefined, the canvas will be created automatically and reachable via the `diveInstance.canvas` property.
+     * Which graphics API draws. `'webgpu'` fails to start where WebGPU is
+     * missing, `'auto'` falls back to WebGL there.
      *
-     * @default undefined
+     * @default 'auto'
      */
-    canvas: HTMLCanvasElement | undefined;
+    backend: DIVERendererBackend;
     /**
      * Whether to enable antialiasing
      *
@@ -94,7 +102,7 @@ export type DIVERendererSettings = {
 };
 
 export const DIVERendererDefaultSettings: Required<DIVERendererSettings> = {
-    canvas: undefined,
+    backend: 'auto',
     antialias: true,
     alpha: true,
     powerPreference: 'high-performance',
@@ -108,50 +116,38 @@ export const DIVERendererDefaultSettings: Required<DIVERendererSettings> = {
 };
 
 /**
- * A changed version of the WebGLRenderer.
+ * Draws every view of a DIVE instance. It owns the device or context, the
+ * views own none, so a second view uploads nothing a second time.
  *
- * Has to be started manually by calling StartRenderer().
- *
- * @module
+ * How a frame gets onto the canvases differs by backend and is known only
+ * after {@link initAsync}, see ADR 0002.
  */
-
-export class DIVERenderer {
+export class DIVERenderer implements DIVETicker {
     public readonly isDIVERenderer: true = true;
+
+    public readonly uuid: string = MathUtils.generateUUID();
 
     private _webgpurenderer: WebGPURenderer;
     private _environment: DIVEEnvironment;
     private _baker: ImageBasedLightBaker;
+    private _output: DIVEOutput | null = null;
+
+    private _views: DIVEView[] = [];
+    private _mainView: DIVEView | null = null;
+    private _hadMainView: boolean = false;
 
     /** the light's texture at the last bake, `null` for none */
     private _bakedLightTexture: Texture | null = null;
 
-    private _initPromise: DIVEAbortablePromise<void> | null = null;
+    private _initPromise: Promise<void> | null = null;
+    private _disposed: boolean = false;
 
     private _settings: DIVERendererSettings;
 
-    /**
-     * Whose eyes the next frame is drawn through.
-     *
-     * The component, not the bare camera: a camera is reached through the
-     * component that owns it everywhere else, and taking the camera here would
-     * make the renderer the one place holding a handle that cannot be asked for
-     * its layers or resized. `tick` reads `.camera` off it per frame, so a
-     * component that swaps its camera is followed rather than remembered wrongly.
-     *
-     * Settable rather than fixed at construction: cameras are nodes now, so a
-     * caller may want to render through a camera entity or a preview and back
-     * again. Welding one in meant rebuilding the renderer -- and with it the WebGPU
-     * context -- to look somewhere else.
-     */
-    public activeCamera: DIVECameraComponent;
-
     constructor(
         private _scene: DIVEScene,
-        camera: DIVECameraComponent,
         settings?: Partial<DIVERendererSettings>,
     ) {
-        this.activeCamera = camera;
-
         this._settings = {
             ...DIVERendererDefaultSettings,
             ...(settings ?? {}),
@@ -177,38 +173,184 @@ export class DIVERenderer {
         return this._environment;
     }
 
-    public get canvas(): HTMLCanvasElement {
-        return this._webgpurenderer.domElement;
+    public get initialized(): boolean {
+        return this._output !== null;
     }
 
-    public get initialized(): boolean {
-        return this._webgpurenderer.initialized;
+    /** The backend in use, `null` until the renderer is initialized. */
+    public get backend(): 'webgpu' | 'webgl' | null {
+        if (!this._output) return null;
+
+        return this._isWebGPU(this._webgpurenderer) ? 'webgpu' : 'webgl';
+    }
+
+    public get views(): readonly DIVEView[] {
+        return this._views;
+    }
+
+    /**
+     * The first view created, `null` before that and once it is disposed. It
+     * is where plugins put what belongs to a view when they are told no other.
+     */
+    public get mainView(): DIVEView | null {
+        return this._mainView;
+    }
+
+    /**
+     * Creates a view of the scene. The first one is the main view.
+     *
+     * @param settings - The camera, and optionally a scene of its own.
+     * @returns The view. Place its `element` in the document.
+     */
+    public createView(settings: DIVEViewSettings): DIVEView {
+        const view = new DIVEView(this, settings);
+
+        this._views.push(view);
+        if (this._views.length === 1 && !this._hadMainView) {
+            this._mainView = view;
+            this._hadMainView = true;
+        }
+        this._output?.addView(view);
+
+        return view;
+    }
+
+    /**
+     * Takes a view out. Called by `view.dispose()`.
+     *
+     * @internal
+     */
+    public removeView(view: DIVEView): void {
+        const index = this._views.indexOf(view);
+        if (index === -1) return;
+
+        this._views.splice(index, 1);
+        this._output?.removeView(view);
+
+        // nobody inherits the role: plugins were built around this view
+        if (this._mainView === view) this._mainView = null;
+    }
+
+    /**
+     * A view's element changed its size, or the view its resolution. Called
+     * by the view.
+     *
+     * @internal
+     */
+    public onViewResize(view: DIVEView): void {
+        this._output?.resizeView(view);
+        this.tick();
+    }
+
+    /**
+     * Makes the next frame apply every canvas size again, for code that
+     * resized the renderer behind DIVE's back.
+     *
+     * @internal
+     */
+    public invalidateSize(): void {
+        this._output?.invalidate();
     }
 
     public async initAsync(): Promise<void> {
-        if (!this._initPromise) {
-            this._initPromise = new DIVEAbortablePromise<void>(
-                async (signal) => {
-                    if (!this._webgpurenderer.initialized) {
-                        await this._webgpurenderer.init();
-                    }
+        this._initPromise ??= this._init();
 
-                    if (signal.aborted) {
-                        return;
-                    }
-                },
-            );
-        }
-
-        return this._initPromise;
+        await this._initPromise;
     }
 
     public tick(): void {
-        if (!this._webgpurenderer.initialized) return;
+        if (!this._output) return;
 
         this._applyImageBasedLight();
-        this._webgpurenderer.render(this._scene, this.activeCamera.camera);
+        this._output.render(this._views, this._drawView);
     }
+
+    public dispose(): void {
+        if (this._disposed) return;
+
+        this._disposed = true;
+
+        for (const view of [...this._views]) view.dispose();
+
+        this._environment.dispose();
+        this._releaseBake();
+        this._baker.dispose();
+        this._output?.dispose();
+        this._output = null;
+        this._webgpurenderer.dispose();
+    }
+
+    private async _init(): Promise<void> {
+        const renderer = this._webgpurenderer;
+
+        await renderer.init();
+
+        // disposed or rebuilt while the device was requested
+        if (this._disposed || renderer !== this._webgpurenderer) return;
+
+        if (this._isWebGPU(renderer)) {
+            this._output = new CanvasTargetOutput(renderer);
+        } else if (this._settings.backend === 'webgpu') {
+            throw new Error(
+                "DIVERenderer: WebGPU is not available in this browser. Use backend 'auto' to fall back to WebGL.",
+            );
+        } else {
+            this._output = new HostCanvasOutput(renderer);
+            renderer.domElement.addEventListener(
+                'webglcontextlost',
+                this._onContextLost,
+            );
+        }
+
+        for (const view of this._views) this._output.addView(view);
+    }
+
+    /**
+     * three does not draw again by itself after a restored context, so the
+     * renderer is built anew on a new canvas. The views stay.
+     */
+    private _onContextLost = (): void => {
+        if (this._disposed) return;
+
+        const previous = this._webgpurenderer;
+        previous.domElement.removeEventListener(
+            'webglcontextlost',
+            this._onContextLost,
+        );
+
+        // freed while the renderer that made them still listens
+        this._releaseBake();
+        this._baker.dispose();
+        this._output?.dispose();
+        this._output = null;
+
+        this._webgpurenderer = this._createWebGPURenderer();
+        this._baker = new ImageBasedLightBaker(this._webgpurenderer);
+        previous.dispose();
+
+        this._initPromise = this._init();
+        this._initPromise.catch((error) => {
+            console.error(
+                'DIVERenderer: rebuilding after a lost context failed.',
+                error,
+            );
+        });
+    };
+
+    private _drawView = (view: DIVEView): void => {
+        const scene = view.scene ?? this._scene;
+        const camera = view.cameraComponent.camera;
+
+        if (!view.transparent || scene.background === null) {
+            this._webgpurenderer.render(scene, camera);
+            return;
+        }
+
+        const background = scene.background;
+        scene.background = null;
+        this._webgpurenderer.render(scene, camera);
+        scene.background = background;
+    };
 
     /**
      * Puts the scene's image based light on the scene for this frame.
@@ -231,38 +373,6 @@ export class DIVERenderer {
         this._scene.environmentIntensity = light.intensity;
     }
 
-    public onResize(width: number, height: number): void {
-        this._webgpurenderer.setSize(width, height);
-    }
-
-    public dispose(): void {
-        this._initPromise?.abort();
-        this._environment.dispose();
-        this._releaseBake();
-        this._baker.dispose();
-        this._keepCanvasUsable(this._webgpurenderer);
-        this._webgpurenderer.dispose();
-    }
-
-    public setCanvas(canvas: HTMLCanvasElement): void {
-        const previousRenderer = this._webgpurenderer;
-
-        this._initPromise?.abort();
-        this._initPromise = null;
-
-        // create new renderer with canvas
-        this._settings.canvas = canvas;
-        this._webgpurenderer = this._createWebGPURenderer();
-
-        // freed while the renderer that made them still listens
-        this._releaseBake();
-        this._baker.dispose();
-        this._baker = new ImageBasedLightBaker(this._webgpurenderer);
-
-        this._keepCanvasUsable(previousRenderer);
-        previousRenderer.dispose();
-    }
-
     /** takes the bake off the scene, so the next tick bakes afresh */
     private _releaseBake(): void {
         if (this._baker.owns(this._scene.environment)) {
@@ -272,55 +382,23 @@ export class DIVERenderer {
         this._bakedLightTexture = null;
     }
 
-    /**
-     * Stops a `dispose` from ending the canvas's WebGL context.
-     *
-     * `WebGLBackend.dispose()` finishes with `WEBGL_lose_context.loseContext()`,
-     * which kills the context of the *canvas*, not of the renderer. A canvas is
-     * only ever given one context per type, so once it is lost
-     * `getContext('webgl2')` keeps handing back the dead one -- and the next
-     * renderer on it reads `getParameter(VIEWPORT)`, gets `null`, and throws. That
-     * made a canvas unusable after the first teardown, which is not something DIVE
-     * may do to an element a caller passed in and still has in their document.
-     *
-     * Skipping it is only safe because {@link DIVEScene.dispose} releases the GPU
-     * resources itself, through the `dispose` listeners three puts on every
-     * geometry, material and texture -- and `DIVE.disposeAsync` runs it before the
-     * views, while this renderer is still there to hear it.
-     *
-     * `WebGLExtensions.get` returns whatever its cache holds unless that is
-     * `undefined`, so seeding the entry with `null` makes the lookup in `dispose`
-     * come up empty. Everything else `dispose` does still runs.
-     *
-     * Warns rather than throws if three's internals have moved: the canvas is then
-     * lost again, which is bad, but not worth failing a teardown over.
-     *
-     * @param renderer - The renderer about to be disposed.
-     */
-    private _keepCanvasUsable(renderer: WebGPURenderer): void {
-        const cache = (
-            renderer as unknown as {
-                backend?: {
-                    extensions?: { extensions?: Record<string, unknown> };
-                };
-            }
-        ).backend?.extensions?.extensions;
-
-        if (!cache) {
-            console.warn(
-                'DIVERenderer: could not reach the WebGL extension cache, so disposing will end this canvas context. Reusing the canvas will fail.',
-            );
-            return;
-        }
-
-        cache['WEBGL_lose_context'] = null;
+    private _isWebGPU(renderer: WebGPURenderer): boolean {
+        return (
+            (renderer.backend as { isWebGPUBackend?: boolean })
+                .isWebGPUBackend === true
+        );
     }
 
+    /**
+     * The renderer gets a canvas of its own that no caller sees. Under WebGPU
+     * it never gets a context, under WebGL it becomes the host canvas.
+     */
     private _createWebGPURenderer(): WebGPURenderer {
-        // create new renderer
+        const { backend, ...settings } = this._settings;
         const renderer = new WebGPURenderer({
-            ...this._settings,
-            forceWebGL: true,
+            ...settings,
+            canvas: document.createElement('canvas'),
+            forceWebGL: backend === 'webgl',
         });
         renderer.shadowMap.enabled = this._settings.shadows;
         renderer.shadowMap.type =
@@ -329,7 +407,6 @@ export class DIVERenderer {
                 : this._settings.shadowQuality === 'medium'
                   ? PCFShadowMap
                   : BasicShadowMap;
-        renderer.setPixelRatio(window.devicePixelRatio);
 
         renderer.outputColorSpace = SRGBColorSpace;
         renderer.toneMapping = LinearToneMapping;

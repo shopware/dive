@@ -48,7 +48,7 @@ const {
     // whether the thing being framed has any geometry to frame
     bounds: { isEmpty: false },
     cameraResize: vi.fn(),
-    // what a laid-out canvas reports; zero stands for one not mounted yet
+    // what a laid-out view element reports; zero stands for one not mounted yet
     canvasLayout: { clientWidth: 800, clientHeight: 600 },
     gyroPermission: vi.fn(async () => true),
     gyroEnable: vi.fn(async () => {}),
@@ -61,7 +61,7 @@ vi.mock('@shopware-ag/dive', () => {
         DIVE: vi.fn(function () {
             return {
                 mainView: {
-                    canvas: canvasLayout,
+                    element: canvasLayout,
                     // the controller drives the component, not the camera
                     cameraComponent: {
                         owner: {
@@ -480,7 +480,7 @@ describe('QuickView', () => {
             );
         });
 
-        it('should fit the camera to the canvas before framing it', async () => {
+        it('should fit the camera to the view before framing it', async () => {
             /**
              * framing reads the aspect, and the one the camera is built with is
              * a placeholder -- a portrait viewport would be framed too close
@@ -494,8 +494,8 @@ describe('QuickView', () => {
             );
         });
 
-        it('should keep the placeholder for a canvas that has no size yet', async () => {
-            // a canvas the consumer has yet to mount would give a NaN aspect
+        it('should keep the placeholder for a view that has no size yet', async () => {
+            // an element the consumer has yet to mount would give a NaN aspect
             Object.assign(canvasLayout, { clientWidth: 0, clientHeight: 0 });
 
             const quickView = await QuickView('test_uri');
@@ -865,7 +865,7 @@ describe('QuickView', () => {
         };
         type Gyro = { enable: Mock; disable: Mock; dispose: Mock };
 
-        it('should drive the orbit controller from the pointer on the canvas', async () => {
+        it('should drive the orbit controller from the pointer on the view', async () => {
             const quickView = await QuickView('test_uri');
 
             expect(PointerInput).toHaveBeenCalledWith(canvasLayout);

@@ -20,7 +20,7 @@ export class PointLightComponent extends DIVELightComponent {
         this.name = 'PointLightComponent';
 
         const light = this._light as PointLight;
-        light.castShadow = true;
+        this._castSharedShadow();
         light.shadow.mapSize.width = SHADOW_MAP_SIZE;
         light.shadow.mapSize.height = SHADOW_MAP_SIZE;
     }

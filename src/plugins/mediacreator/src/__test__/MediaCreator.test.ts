@@ -148,7 +148,7 @@ vi.mock('@shopware-ag/dive/orbitcontroller', async () => {
 });
 
 import { MediaCreator } from '../MediaCreator.ts';
-import { DIVERenderer, DIVEScene } from '@shopware-ag/dive';
+import { type DIVE, DIVERenderer, DIVEScene } from '@shopware-ag/dive';
 import { OrbitController } from '@shopware-ag/dive/orbitcontroller';
 import { type MediaGenerationByPosition } from '../../types/index.ts';
 
@@ -158,8 +158,14 @@ const mockScene = new DIVEScene();
 const mockCameraComponent = {
     camera: { layers: { mask: 0 } },
 } as never;
-const mockRenderer = new DIVERenderer(mockScene, mockCameraComponent);
+const mockRenderer = new DIVERenderer(mockScene);
 const mockOrbitController = new OrbitController(mockCameraComponent);
+/** Enough of a DIVE instance: its renderer, its scene and the size of its main view. */
+const mockEngine = {
+    renderer: mockRenderer,
+    scene: mockScene,
+    mainView: { width: 800, height: 600 },
+};
 
 describe('MediaCreator', () => {
     let mediaCreator: MediaCreator;
@@ -176,9 +182,10 @@ describe('MediaCreator', () => {
             return originalCreateElement(tagName);
         }) as typeof document.createElement);
 
+        mockEngine.mainView.width = 800;
+        mockEngine.mainView.height = 600;
         mediaCreator = new MediaCreator(
-            mockRenderer,
-            mockScene,
+            mockEngine as unknown as DIVE,
             mockOrbitController,
         );
     });
@@ -225,15 +232,9 @@ describe('MediaCreator', () => {
         expect(mockPutImageData).toHaveBeenCalledTimes(1);
     });
 
-    it('should restore the requested resolution when the renderer canvas has no client size', async () => {
-        Object.defineProperty(mockRenderer.canvas, 'clientWidth', {
-            configurable: true,
-            value: 0,
-        });
-        Object.defineProperty(mockRenderer.canvas, 'clientHeight', {
-            configurable: true,
-            value: 0,
-        });
+    it('should restore the requested resolution when the main view has no size', async () => {
+        mockEngine.mainView.width = 0;
+        mockEngine.mainView.height = 0;
 
         await mediaCreator.generateMedia({
             position: { x: 1, y: 2, z: 3 },
@@ -252,7 +253,7 @@ describe('MediaCreator', () => {
         ).toHaveBeenLastCalledWith(16, 9);
     });
 
-    it('should fall back to the renderer canvas size when no resolution is provided', async () => {
+    it('should fall back to the size of the main view when no resolution is provided', async () => {
         const canvas = createMockCanvas();
 
         Object.defineProperty(canvas, 'width', {
@@ -273,14 +274,8 @@ describe('MediaCreator', () => {
             configurable: true,
             value: undefined,
         });
-        Object.defineProperty(mockRenderer.canvas, 'clientWidth', {
-            configurable: true,
-            value: 321,
-        });
-        Object.defineProperty(mockRenderer.canvas, 'clientHeight', {
-            configurable: true,
-            value: 123,
-        });
+        mockEngine.mainView.width = 321;
+        mockEngine.mainView.height = 123;
 
         const result = await mediaCreator.drawCanvas(canvas);
 
