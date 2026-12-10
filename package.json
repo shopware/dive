@@ -129,7 +129,7 @@
         "acorn-walk": "^8.3.4",
         "chokidar": "^3.6.0",
         "eslint": "^9.1.1",
-        "glob": "^11.0.1",
+        "glob": "^14.0.6",
         "globals": "^15.0.0",
         "jsdom": "^26.1.0",
         "log-update": "^6.1.0",
