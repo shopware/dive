@@ -1,5 +1,22 @@
 # Changelog
 
+## [5.0.0](https://github.com/shopware/dive/compare/v4.4.1...v5.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* line width for MultiLineComponent ([#295](https://github.com/shopware/dive/issues/295))
+
+### 🚀 Features
+
+* line width for MultiLineComponent ([#295](https://github.com/shopware/dive/issues/295)) ([b146e67](https://github.com/shopware/dive/commit/b146e67011bf37faf3b93395d38ac5564cd7cbbd))
+
+
+### 🧹 Chores
+
+* **deps:** bump brace-expansion from 2.1.2 to 2.1.8 ([#304](https://github.com/shopware/dive/issues/304)) ([0f5e68b](https://github.com/shopware/dive/commit/0f5e68b59c3f172d580665e39b037f55acb1e523))
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([#303](https://github.com/shopware/dive/issues/303)) ([e4e9526](https://github.com/shopware/dive/commit/e4e9526ca00faa263927a6adda901f5fbf31808a))
+
 ## [4.4.1](https://github.com/shopware/dive/compare/v4.4.0...v4.4.1) (2026-12-02)
 
 
